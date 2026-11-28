@@ -18,4 +18,4 @@ python filter.py
 ##########################==测速链接==###########################
 SpeedTest.py 文件中目前使用的测速链接如下，如果哪天不能用了，请换成自己的测速链接
 
-https://cloudflare.cdn.openbsd.org/pub/OpenBSD/7.3/src.tar.gz
+https://speed.cloudflare.com/__down?bytes=10000000

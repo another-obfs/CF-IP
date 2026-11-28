@@ -935,7 +935,7 @@ start_label = tk.Label(pythonframe, text="2-2：切换测速链接（默认的�
 start_label.pack(fill="x")
 speedtest_frame = tk.Frame(pythonframe)
 speedtest_frame.pack(fill="both", expand=True)
-default_link = "https://cloudflare.cdn.openbsd.org/pub/OpenBSD/7.3/src.tar.gz"
+default_link = "https://speed.cloudflare.com/__down?bytes=10000000"
 links, last_index = load_links()
 selected_link = tk.StringVar()
 link_combobox = ttk.Combobox(speedtest_frame, textvariable=selected_link, width=63)
