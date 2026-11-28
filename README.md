@@ -141,7 +141,13 @@ scan_ports(file_path)
 
 &emsp;&emsp;并行测速时使用的是开源的[CloudflareSpeedTest](https://github.com/XIU2/CloudflareSpeedTest)程序，如果是其他系统，请前往下载当前 v2.2.5 的最新版本程序文件并放置在此文件夹内，如果是 Windows 系统，则可以直接使用。
 
-&emsp;&emsp;如果是 Windows 用户，请直接按顺序双击 **03-开始针对性测速.bat** 和 **04-查看测试结果.bat** 稍等片刻即可看到 **08-针对性测速结果完整文件.txt**、**09-最终可视化测试结果.csv** 和 **10-最终可视化测试结果.csv**。其中 10 号文件无表头、无逗号，每行一个 `IP:端口`，便于直接导入其他工具。
+&emsp;&emsp;如果是 Windows 用户，请直接按顺序双击 **03-开始针对性测速.bat** 和 **04-查看测试结果.bat**，即可看到 **08-针对性测速结果完整文件.txt** 和 **09-最终可视化测试结果.csv**。存在有效测速结果时，会在 **最终端口IP结果** 文件夹中生成用户自定义名称的 `.txt` 文件，无表头、无逗号，每行一个 `IP:端口`；没有有效节点时不生成空文件。
+
+&emsp;&emsp;GUI 直接复用第一个页面 **1-5** 的“自定义扫描结果文件名”：输入 `foo` 时生成 `foo.xml` 和 `最终端口IP结果/foo.txt`，无需重复输入；留空时使用默认结果名。点击“打开最终端口IP结果文件夹”可直接打开输出目录。命令行用户可以把自定义文件名作为 `filter.py` 的第一个参数；不传参数时使用 `自定义扫描结果文件名.txt`。
+
+&emsp;&emsp;使用“一键运行”前，请先在 **2-1** 中选择有效的 XML 扫描结果。缺少 XML、CSV 读取失败或测速程序异常时，界面会显示具体错误并停止后续步骤，不再无提示地停留。
+
+&emsp;&emsp;GUI 源码保存在 `gui.py`，结果目录及文件名处理逻辑位于 `result_export.py`。Windows 下可运行 `build_gui.bat` 重新构建 GUI。
 
 &emsp;&emsp;如果是 Linux 用户，请打开 **000-执行顺序，Windows系统直接按顺序双击bat文件即可.txt** 这个文件一步一步执行即可。此处只需要执行：
 
@@ -151,6 +157,9 @@ python SpeedTest.py
 
 # 冗余的 txt 转为对人类可视化极其友好的筛选干净的 csv
 python filter.py
+
+# 也可指定最终 IP:端口 结果的文件名（自动添加 .txt）
+python filter.py "我的扫描结果"
 ```
 
 &emsp;&emsp;到这里，找自己喜欢的优质线路的反代IP的过程就已经完成了，所有程序已经由 ChatGPT 写好了，只要一步一步执行即可，是不是很简单呀？
@@ -170,7 +179,7 @@ def run_command(ip_port: str, output_file: str) -> None:
     ip, port = ip_port.split(':')
     
     # 【！！！如果哪天下面这个测速链接不能用了，请换成自己的测速链接！！！】
-    command = f"CloudflareST.exe -ip {ip} -tp {port} -url https://cloudflare.cdn.openbsd.org/pub/OpenBSD/7.3/src.tar.gz -o "" -tl 5000 -dn 20 -p 20"
+    command = f"CloudflareST.exe -ip {ip} -tp {port} -url https://speed.cloudflare.com/__down?bytes=10000000 -o "" -tl 5000 -dn 20 -p 20"
     
     with open(output_file, "w") as file:
         process = subprocess.Popen(command, shell=True, stdout=file, stderr=subprocess.STDOUT,
