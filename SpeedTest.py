@@ -4,12 +4,14 @@ from queue import Queue
 import os
 import tempfile
 
+from text_io import read_text_with_fallback
+
 def run_command(ip_port: str, output_file: str) -> None:
     ip, port = ip_port.split(':')
-    
+
     # 【！！！如果哪天下面这个测速链接不能用了，请换成自己的测速链接！！！】
     command = f"CloudflareST.exe -ip {ip} -tp {port} -url https://speed.cloudflare.com/__down?bytes=10000000 -o "" -tl 5000 -dn 20 -p 20"
-    
+
     with open(output_file, "w") as file:
         process = subprocess.Popen(command, shell=True, stdout=file, stderr=subprocess.STDOUT,
                                    creationflags=subprocess.CREATE_NO_WINDOW)
@@ -54,9 +56,8 @@ def main() -> None:
     temp_files = sorted(os.listdir(output_dir))
     with open(output_file, 'w', encoding='utf-8') as outfile:
         for filename in temp_files:
-            with open(os.path.join(output_dir, filename), 'r', encoding='utf-8') as infile:
-                outfile.write(infile.read())
-                outfile.write('\n')
+            outfile.write(read_text_with_fallback(os.path.join(output_dir, filename)))
+            outfile.write('\n')
 
 if __name__ == "__main__":
     main()

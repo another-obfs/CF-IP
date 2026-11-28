@@ -12,6 +12,7 @@ from datetime import datetime, timedelta
 import pytz
 
 from result_export import RESULT_DIR, export_ip_port_results
+from text_io import read_text_with_fallback
 
 def xml_2_csv(xml_file, csv_file):
     data = set()
@@ -26,20 +27,16 @@ def xml_2_csv(xml_file, csv_file):
                     port_number = port.get("portid")
                     data.add((ip_address, port_number))
 
-        sorted_data = sorted(data, key=(lambda x: (ipaddress.ip_address(x[0]), int(x[1]))))
+        sorted_data = sorted(data, key=lambda x: (ipaddress.ip_address(x[0]), int(x[1])))
         with open(csv_file, mode="w", newline="", encoding="GBK") as file:
             writer = csv.writer(file)
             writer.writerow(["IP 地址", "端口号"])
-            for ip, port in sorted_data:
-                writer.writerow([ip, port])
-
+            writer.writerows(sorted_data)
         display2(f"1、已选的xml文件转换为csv完成，数据已成功写入 {csv_file}")
+        return True
     except Exception as e:
-        try:
-            display2(f"1、发生错误：{e}")
-        finally:
-            e = None
-            del e
+        display2(f"1、发生错误：{e}")
+        return False
 
 
 def check_port(ip: str, port: int) -> str:
@@ -65,10 +62,13 @@ def check_port(ip: str, port: int) -> str:
         return
 
 
-def scan_ports(file_path: str) -> None:
+def scan_ports(file_path: str) -> bool:
     """从CSV文件中逐批读取IP和端口进行扫描，并将特定结果记录到文件中。"""
     df = pd.read_csv(file_path, encoding="ISO-8859-1")
     total_rows = len(df)
+    if total_rows == 0:
+        display2("05-可视化扫描结果.csv 中没有可检测的 IP 和端口。")
+        return False
     progress_start = 20
     progress_end = 75
     with open("06-提取反代了CF的ip及端口.txt", "w") as file:
@@ -78,7 +78,7 @@ def scan_ports(file_path: str) -> None:
             if stop_event.is_set():
                 display2("第 2 步查找 CloudFlare 反代IP 的过程被强制停止！")
                 display2(" ")
-                return
+                return False
             batch = df[start:start + 100]
             with ThreadPoolExecutor() as executor:
                 futures = {
@@ -89,7 +89,7 @@ def scan_ports(file_path: str) -> None:
                     if stop_event.is_set():
                         display2("第 2 步查找 CloudFlare 反代IP 的过程被强制停止！")
                         display2(" ")
-                        return
+                        return False
                     ip_port = futures[future]
                     result = future.result()
                     if result == "https_error":
@@ -97,6 +97,7 @@ def scan_ports(file_path: str) -> None:
             time.sleep(0.01)
     progress_var.set(progress_end)
     display2("2、CloudFlare反代IP及端口号查找完成，数据已成功写入 06-提取反代了CF的ip及端口.txt")
+    return True
 
 
 def txt_2_csv(txt_file, csv_file):
@@ -107,20 +108,16 @@ def txt_2_csv(txt_file, csv_file):
                 ip, port = line.strip().split(":")
                 data.add((ip, port))
 
-        sorted_data = sorted(data, key=(lambda x: (ipaddress.ip_address(x[0]), int(x[1]))))
+        sorted_data = sorted(data, key=lambda x: (ipaddress.ip_address(x[0]), int(x[1])))
         with open(csv_file, mode="w", newline="", encoding="GBK") as file:
             writer = csv.writer(file)
             writer.writerow(["IP 地址", "反代 CF 的端口"])
-            for ip, port in sorted_data:
-                writer.writerow([ip, port])
-
+            writer.writerows(sorted_data)
         display2(f"3、txt可视化为csv文件完成，数据已成功写入 {csv_file}")
+        return True
     except Exception as e:
-        try:
-            display2(f"3、发生了一个错误: {e}")
-        finally:
-            e = None
-            del e
+        display2(f"3、发生了一个错误: {e}")
+        return False
 
 
 def run_command(ip_port: str, output_file: str) -> None:
@@ -178,9 +175,8 @@ def run_speed_test(input_file, output_file, max_threads=50):
         temp_files = sorted(os.listdir(output_dir))
         with open(output_file, "w", encoding="utf-8") as outfile:
             for filename in temp_files:
-                with open((os.path.join(output_dir, filename)), "r", encoding="utf-8") as infile:
-                    outfile.write(infile.read())
-                    outfile.write("\n")
+                outfile.write(read_text_with_fallback(os.path.join(output_dir, filename)))
+                outfile.write("\n")
 
         display2("第 4 步测速过程被强制停止，已返回最后一次测速及之前的结果文件，跳过后续测速！")
         display2(" ")
@@ -189,9 +185,8 @@ def run_speed_test(input_file, output_file, max_threads=50):
     temp_files = sorted(os.listdir(output_dir))
     with open(output_file, "w", encoding="utf-8") as outfile:
         for filename in temp_files:
-            with open((os.path.join(output_dir, filename)), "r", encoding="utf-8") as infile:
-                outfile.write(infile.read())
-                outfile.write("\n")
+            outfile.write(read_text_with_fallback(os.path.join(output_dir, filename)))
+            outfile.write("\n")
 
     display2(f"4、批量精准本地化测速完成，数据已成功写入 {output_file}")
     return output_dir
@@ -575,43 +570,40 @@ def format_row(row, col_widths):
 
 def execute_step_1():
     try:
-        xml_2_csv(selected_xml_file.get(), "05-可视化扫描结果.csv")
+        if not xml_2_csv(selected_xml_file.get(), "05-可视化扫描结果.csv"):
+            return False
         display2(" ")
         progress_var.set(20)
         time.sleep(1)
-    except subprocess.CalledProcessError as e:
-        try:
-            display2(f"执行步骤 1 时出错: {e}")
-        finally:
-            e = None
-            del e
+        return True
+    except Exception as e:
+        display2(f"执行步骤 1 时出错: {e}")
+        return False
 
 
 def execute_step_2():
     try:
-        scan_ports("05-可视化扫描结果.csv")
+        if not scan_ports("05-可视化扫描结果.csv"):
+            return False
         display2(" ")
         time.sleep(1)
-    except subprocess.CalledProcessError as e:
-        try:
-            display2(f"执行步骤 2 时出错: {e}")
-        finally:
-            e = None
-            del e
+        return True
+    except Exception as e:
+        display2(f"执行步骤 2 时出错: {e}")
+        return False
 
 
 def execute_step_3():
     try:
-        txt_2_csv("06-提取反代了CF的ip及端口.txt", "07-提取反代了CF的ip及端口.csv")
+        if not txt_2_csv("06-提取反代了CF的ip及端口.txt", "07-提取反代了CF的ip及端口.csv"):
+            return False
         display2(" ")
         progress_var.set(80)
         time.sleep(1)
-    except subprocess.CalledProcessError as e:
-        try:
-            display2(f"执行步骤 3 时出错: {e}")
-        finally:
-            e = None
-            del e
+        return True
+    except Exception as e:
+        display2(f"执行步骤 3 时出错: {e}")
+        return False
 
 
 def execute_step_4():
@@ -620,12 +612,10 @@ def execute_step_4():
         display2(" ")
         progress_var.set(99)
         time.sleep(1)
-    except subprocess.CalledProcessError as e:
-        try:
-            display2(f"执行步骤 4 时出错: {e}")
-        finally:
-            e = None
-            del e
+        return True
+    except Exception as e:
+        display2(f"执行步骤 4 时出错: {e}")
+        return False
 
 
 def execute_step_5():
@@ -634,15 +624,20 @@ def execute_step_5():
         display2(" ")
         progress_var.set(100)
         time.sleep(1)
+        return True
     except Exception as e:
-        try:
-            display2(f"执行步骤 5 时出错: {e}")
-        finally:
-            e = None
-            del e
+        display2(f"执行步骤 5 时出错: {e}")
+        return False
 
 
 def start_execution():
+    xml_file = selected_xml_file.get()
+    if not xml_file or not os.path.isfile(xml_file):
+        progress_var.set(0)
+        display2("未选择有效的 XML 文件，一键运行已取消。请先在 2-1 中选择扫描结果。")
+        messagebox.showerror("无法开始", "请先在 2-1 中选择有效的 XML 扫描结果文件。")
+        return
+
     for item in treeview.get_children():
         treeview.delete(item)
 
@@ -661,27 +656,16 @@ def start_execution():
 
 def execute_steps_in_thread():
     try:
-        if stop_event.is_set():
-            return
-        execute_step_1()
-        if stop_event.is_set():
-            return
-        execute_step_2()
-        if stop_event.is_set():
-            return
-        execute_step_3()
-        if stop_event.is_set():
-            return
-        execute_step_4()
-        if stop_event.is_set():
-            return
-        execute_step_5()
-    except subprocess.CalledProcessError as e:
-        try:
-            display2(f"执行步骤时出错: {e}")
-        finally:
-            e = None
-            del e
+        for execute_step in (execute_step_1, execute_step_2, execute_step_3, execute_step_4, execute_step_5):
+            if stop_event.is_set():
+                return
+            if not execute_step():
+                progress_var.set(0)
+                display2("流程已停止，请根据上方错误信息处理后重试。")
+                return
+    except Exception as e:
+        progress_var.set(0)
+        display2(f"执行步骤时出错: {e}")
 
 
 def stop_execution():
@@ -714,18 +698,16 @@ def run_from_middle_execution():
 def execute_steps_in_thread2():
     try:
         progress_var.set(80)
-        if stop_event.is_set():
-            return
-        execute_step_4()
-        if stop_event.is_set():
-            return
-        execute_step_5()
-    except subprocess.CalledProcessError as e:
-        try:
-            display2(f"执行步骤时出错: {e}")
-        finally:
-            e = None
-            del e
+        for execute_step in (execute_step_4, execute_step_5):
+            if stop_event.is_set():
+                return
+            if not execute_step():
+                progress_var.set(0)
+                display2("流程已停止，请根据上方错误信息处理后重试。")
+                return
+    except Exception as e:
+        progress_var.set(0)
+        display2(f"执行步骤时出错: {e}")
 
 
 def load_csv_data(filename, encoding='utf-8'):

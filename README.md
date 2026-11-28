@@ -145,6 +145,8 @@ scan_ports(file_path)
 
 &emsp;&emsp;GUI 直接复用第一个页面 **1-5** 的“自定义扫描结果文件名”：输入 `foo` 时生成 `foo.xml` 和 `最终端口IP结果/foo.txt`，无需重复输入；留空时使用默认结果名。点击“打开最终端口IP结果文件夹”可直接打开输出目录。命令行用户可以把自定义文件名作为 `filter.py` 的第一个参数；不传参数时使用 `自定义扫描结果文件名.txt`。
 
+&emsp;&emsp;使用“一键运行”前，请先在 **2-1** 中选择有效的 XML 扫描结果。缺少 XML、CSV 读取失败或测速程序异常时，界面会显示具体错误并停止后续步骤，不再无提示地停留。
+
 &emsp;&emsp;GUI 源码保存在 `gui.py`，结果目录及文件名处理逻辑位于 `result_export.py`。Windows 下可运行 `build_gui.bat` 重新构建 GUI。
 
 &emsp;&emsp;如果是 Linux 用户，请打开 **000-执行顺序，Windows系统直接按顺序双击bat文件即可.txt** 这个文件一步一步执行即可。此处只需要执行：
