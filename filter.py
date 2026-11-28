@@ -4,6 +4,7 @@ import csv
 # 定义输入和输出文件名
 input_file = "08-针对性测速结果完整文件.txt"
 output_file = "09-最终可视化测试结果.csv"
+ip_port_output_file = "10-最终可视化测试结果.csv"
 
 # 定义CSV文件的表头
 header = ["IP地址", "已发送", "已接收", "丢包率", "平均延迟", "下载速度 (MB/s)", "端口号"]
@@ -49,4 +50,9 @@ with open(output_file, "w", encoding="GBK", newline="") as file:
     writer.writerow(header)
     writer.writerows(data)
 
-print("提取完成！")
+# 同时输出纯 IP:端口 列表，便于直接导入其他工具
+with open(ip_port_output_file, "w", encoding="utf-8", newline="\n") as file:
+    for row in data:
+        file.write(f"{row[0]}:{row[-1]}\n")
+
+print(f"提取完成！已生成 {output_file} 和 {ip_port_output_file}")
