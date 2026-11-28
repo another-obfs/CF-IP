@@ -1,10 +1,12 @@
 import re
 import csv
+import sys
+
+from result_export import export_ip_port_results
 
 # 定义输入和输出文件名
 input_file = "08-针对性测速结果完整文件.txt"
 output_file = "09-最终可视化测试结果.csv"
-ip_port_output_file = "10-最终可视化测试结果.csv"
 
 # 定义CSV文件的表头
 header = ["IP地址", "已发送", "已接收", "丢包率", "平均延迟", "下载速度 (MB/s)", "端口号"]
@@ -50,9 +52,14 @@ with open(output_file, "w", encoding="GBK", newline="") as file:
     writer.writerow(header)
     writer.writerows(data)
 
-# 同时输出纯 IP:端口 列表，便于直接导入其他工具
-with open(ip_port_output_file, "w", encoding="utf-8", newline="\n") as file:
-    for row in data:
-        file.write(f"{row[0]}:{row[-1]}\n")
+# 自定义文件名作为可选的第一个命令行参数；省略时使用默认名称
+custom_filename = sys.argv[1] if len(sys.argv) > 1 else ""
+try:
+    ip_port_output_path = export_ip_port_results(data, custom_filename)
+except ValueError as e:
+    raise SystemExit(str(e))
 
-print(f"提取完成！已生成 {output_file} 和 {ip_port_output_file}")
+if ip_port_output_path is not None:
+    print(f"提取完成！已生成 {output_file} 和 {ip_port_output_path}")
+else:
+    print(f"提取完成！已生成 {output_file}；未找到有效节点，未生成 IP:端口 结果文件。")
