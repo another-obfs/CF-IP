@@ -1,0 +1,4 @@
+https://cloudflare.cdn.openbsd.org/pub/OpenBSD/7.3/src.tar.gz
+https://speed.cloudflare.com/__down?bytes=100000000
+https://speed.cloudflare.com/__down?bytes=10000000
+index:2

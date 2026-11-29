@@ -7,7 +7,7 @@
 >  ② 使用 Python 调用 CloudFlare 的公开 API【/cdn-cgi/trace】，寻找反代了 CF 的 IP 及套了 TLS 的端口；
 
 
->  ③ 针对找到的【IP:port】并行测速，寻找自己网络下的优选 IP 及端口。
+>  ③ 针对找到的【IP:port】分组测速，寻找自己网络下的优选 IP 及端口。
 
 
 ## 2. 使用开源的 masscan 工具寻找好线路 IP 下向大众都公开开放的端口
@@ -25,10 +25,10 @@ apt install masscan
 
 ```bash
 # 快速寻找反代了 CF 的 IP 及端口，并保存成 .xml 文件
-masscan 149.62.46.0/24 149.62.47.0/24 157.119.100.0/24 157.119.101.0/24 -p0-65535 -oX scan_HK85_2023-12-16.xml --rate 1000000
+masscan 149.62.46.0/24 149.62.47.0/24 157.119.100.0/24 157.119.101.0/24 -p0-65535 -oX scan_HK85_2023-12-16.xml --rate 10000
 ```
 
-&emsp;&emsp;稍等几分钟就找完并保存到当前路径下了，可以看到，masscan 支持多个 CIDR 形式的 IP 段扫描，上面的命令扫描的是 4 个 24 位网络前缀的 IP 全段，如果不知道 CIDR 的表示方法，请查看[这里的 CIDR 网络地址计算器](https://www.sioe.cn/xinqing/CIDR.php)。命令中 **-p** 紧跟着的是要扫描的端口范围，可以是这样的大范围，也可以是 **-p80,443,2052** 这样的小范围。 **-oX** 代表输出的是一个xml文件，方便折叠等在浏览器查看。 **--rate** 表示的是扫描速率，填了这个 **100万** 比不填快很多，但也没有给机器造成多大的负载。
+&emsp;&emsp;稍等几分钟就找完并保存到当前路径下了，可以看到，masscan 支持多个 CIDR 形式的 IP 段扫描，上面的命令扫描的是 4 个 24 位网络前缀的 IP 全段，如果不知道 CIDR 的表示方法，请查看[这里的 CIDR 网络地址计算器](https://www.sioe.cn/xinqing/CIDR.php)。命令中 **-p** 紧跟着的是要扫描的端口范围，可以是这样的大范围，也可以是 **-p80,443,2052** 这样的小范围。 **-oX** 代表输出的是一个xml文件。 **--rate** 表示每秒扫描包数，GUI 默认使用较稳妥的 **10000 pps**，高性能网络可再自行调高，避免家用路由器丢包或过载。
 
 ---
 
@@ -61,7 +61,7 @@ pip install -r requirements.txt
 # 将第一步提取的，放到当前路径下的任意名字的.xml 文件转化为 05-可视化扫描结果.csv 文件
 python xml_to_csv_parser_updated_no_duplicates.py ./ ./05-可视化扫描结果.csv
 
-# 测试扫描到的端口是否为反代了 CloudFlare 的 CDN 时，可以开全局代理测试，这一步时间比较久，会输出 06-提取反代了CF的ip及端口.txt 这么一个每行都是 IP:port 的反代了 CF 的 IP 的形式
+# 测试扫描到的端口是否为反代了 CloudFlare 的 CDN 时，GUI 会忽略系统代理并直接连接，这一步时间比较久，会输出 06-提取反代了CF的ip及端口.txt 这么一个每行都是 IP:port 的反代了 CF 的 IP 的形式
 python request.py
 
 # 将 txt 转化为 csv
@@ -135,9 +135,9 @@ scan_ports(file_path)
 ---
 
 
-## 4. 对找到的 IP:port 并行测速，寻找适合自己网站线路的反代 IP
+## 4. 对找到的 IP:port 分组测速，寻找适合自己网站线路的反代 IP
 
-&emsp;&emsp;并行测速时使用的是开源的[CloudflareSpeedTest](https://github.com/XIU2/CloudflareSpeedTest)程序，如果是其他系统，请前往下载当前 v2.2.5 的最新版本程序文件并放置在此文件夹内，如果是 Windows 系统，则可以直接使用。
+&emsp;&emsp;分组测速时使用的是开源的[CloudflareSpeedTest](https://github.com/XIU2/CloudflareSpeedTest)程序，如果是其他系统，请前往下载当前 v2.2.5 的最新版本程序文件并放置在此文件夹内，如果是 Windows 系统，则可以直接使用。
 
 &emsp;&emsp;如果是 Windows 用户，请直接按顺序双击 **03-开始针对性测速.bat** 和 **04-查看测试结果.bat**，即可看到 **08-针对性测速结果完整文件.txt** 和 **09-最终可视化测试结果.csv**。存在有效测速结果时，会在 **最终端口IP结果** 文件夹中生成用户自定义名称的 `.txt` 文件，无表头、无逗号，每行一个 `IP:端口`；没有有效节点时不生成空文件。
 
@@ -147,7 +147,9 @@ scan_ports(file_path)
 
 &emsp;&emsp;Windows 高 DPI 下使用原生 Per-Monitor V2 渲染，窗口、字体和表格列宽会同步缩放；2-5 表格自动利用剩余空间，exe 内嵌原程序 Logo。
 
-&emsp;&emsp;GUI 源码保存在 `gui.py`，结果目录及文件名处理逻辑位于 `result_export.py`。Windows 下可运行 `build_gui.bat` 重新构建 GUI。
+&emsp;&emsp;Windows 构建链使用 **Python 3.12.10 + PyInstaller 6.22.3**，GUI、Masscan 和 CloudflareST 均为 x64。`.github/workflows/windows-build.yml` 可自动运行测试、构建并生成 RAR。运行 Masscan 前请从 [Npcap 官方页面](https://npcap.com/#download) 安装 Npcap（建议启用 WinPcap 兼容模式），发布包不再附带已停更的 WinPcap 4.1.3 安装器。
+
+&emsp;&emsp;GUI 源码保存在 `gui.py`。后台任务通过 `ui_bridge.py` 将界面更新送回主线程，运行期间会禁用开始按钮以防重复启动；`grouped_speedtest.py` 按端口调用 CloudflareST 并直接读取结构化 CSV。Windows 下可运行 `build_gui.bat` 重新构建 GUI。
 
 &emsp;&emsp;如果是 Linux 用户，请打开 **000-执行顺序，Windows系统直接按顺序双击bat文件即可.txt** 这个文件一步一步执行即可。此处只需要执行：
 
@@ -164,75 +166,28 @@ python filter.py "我的扫描结果"
 
 &emsp;&emsp;到这里，找自己喜欢的优质线路的反代IP的过程就已经完成了，所有程序已经由 ChatGPT 写好了，只要一步一步执行即可，是不是很简单呀？
 
-&emsp;&emsp; **SpeedTest.py** 中有一些可以调节的参数，希望大家都注意一下：测速需要使用本地网络。如果哪一天代码中的测速链接失效了，请更换为自己的测速链接。针对性批量测速是对 50 个确定反代了 CloudFlare CDN 的 IP 和 端口 进行并行测速，对着50个端口测速，只会占用一个给你的宽带拉满的带宽，速度仅供参考，如果需要精确测速，请手动一个一个测。并且给定的测速超时时间是 20 秒，所有测速临时文件所在目录已经打印到了命令行窗口中，可以前往那个路径自行查看测速进度。或者打开“任务管理器”这种面板看本地网络的使用情况。这些提到的参数可以尽情修改使用。
+&emsp;&emsp; **SpeedTest.py** 使用本地网络进行测速。默认链接失效时可更换自定义链接。程序按端口分组调用 CloudflareST，不再同时启动 50 个进程抢带宽。每组日志写入 08 文件，临时目录在结束后自动清理；需要单独精确测速时，仍可使用 CloudflareST 原生命令行参数。
 
  **【SpeedTest.py】** 
 
 ```python
-import threading
-from queue import Queue, Empty
 import os
-import tempfile
-import shutil
 
-from text_io import read_text_with_fallback
-from speedtest_process import run_cloudflarest
 from app_paths import APP_DIR
+from grouped_speedtest import run_grouped_speedtest
 
-def run_command(ip_port: str, output_file: str) -> None:
-    run_cloudflarest(
-        ip_port,
-        output_file,
+
+def main():
+    os.chdir(str(APP_DIR))
+    results = run_grouped_speedtest(
+        "06-提取反代了CF的ip及端口.txt",
+        "08-针对性测速结果完整文件.txt",
         "https://speed.cloudflare.com/__down?bytes=10000000",
         latency_limit=5000,
         extra_args=("-dn", "20", "-p", "20"),
     )
+    print(f"测速完成，共得到 {len(results)} 个有效节点。")
 
-def worker(queue: Queue, output_dir: str) -> None:
-    while True:
-        try:
-            ip_port = queue.get_nowait()
-        except Empty:
-            return
-        try:
-            temp_file = os.path.join(output_dir, f"output_{ip_port.replace(':', '_')}.txt")
-            run_command(ip_port, temp_file)
-        finally:
-            queue.task_done()
-
-def main() -> None:
-    os.chdir(str(APP_DIR))
-    input_file = '06-提取反代了CF的ip及端口.txt'
-    output_file = '08-针对性测速结果完整文件.txt'
-    max_threads = 50  # 并行测速的数量
-
-    queue = Queue()
-    threads = []
-    output_dir = tempfile.mkdtemp()
-    print(f"临时测速结果文件夹路径: {output_dir}")
-
-    with open(input_file, 'r') as file:
-        for line in file:
-            line = line.strip()
-            if line:
-                queue.put(line)
-
-    for _ in range(min(max_threads, queue.qsize())):
-        thread = threading.Thread(target=worker, args=(queue, output_dir))
-        thread.start()
-        threads.append(thread)
-
-    for thread in threads:
-        thread.join()
-
-    # 顺序合并临时文件
-    temp_files = sorted(os.listdir(output_dir))
-    with open(output_file, 'w', encoding='utf-8') as outfile:
-        for filename in temp_files:
-            outfile.write(read_text_with_fallback(os.path.join(output_dir, filename)))
-            outfile.write('\n')
-
-    shutil.rmtree(output_dir, ignore_errors=True)
 
 if __name__ == "__main__":
     main()
