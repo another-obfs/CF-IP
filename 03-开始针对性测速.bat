@@ -1,1 +1,1 @@
-python SpeedTest.py
+python "%~dp0SpeedTest.py" %*

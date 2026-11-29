@@ -1,14 +1,16 @@
 import subprocess
 import threading
 import time
+from app_paths import APP_DIR
 
 _ACTIVE_PROCESSES = set()
 _PROCESS_LOCK = threading.Lock()
+CLOUDFLAREST = APP_DIR / "CloudflareST.exe"
 
 
 def build_cloudflarest_command(ip, port, url, latency_limit=6000, extra_args=()):
     command = [
-        "CloudflareST.exe", "-ip", str(ip), "-tp", str(port),
+        str(CLOUDFLAREST), "-ip", str(ip), "-tp", str(port),
         "-url", url, "-o", "", "-tl", str(latency_limit),
     ]
     command.extend(extra_args)
@@ -17,7 +19,7 @@ def build_cloudflarest_command(ip, port, url, latency_limit=6000, extra_args=())
 
 def build_cloudflarest_group_command(ip_file, port, url, output_csv, latency_limit=6000, extra_args=()):
     command = [
-        "CloudflareST.exe", "-f", str(ip_file), "-tp", str(port),
+        str(CLOUDFLAREST), "-f", str(ip_file), "-tp", str(port),
         "-url", url, "-o", str(output_csv), "-tl", str(latency_limit),
     ]
     command.extend(extra_args)
@@ -36,6 +38,8 @@ def _terminate_process(process):
 
 
 def _run_process(command, output_file, timeout=20, should_stop=None):
+    if should_stop is not None and should_stop():
+        raise InterruptedError("测速已取消。")
     with open(output_file, "wb") as output:
         process = subprocess.Popen(
             command, shell=False, stdout=output, stderr=subprocess.STDOUT,

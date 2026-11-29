@@ -1,1 +1,1 @@
-python request.py
+python "%~dp0request.py" %*

@@ -7,20 +7,27 @@ from tkinter import ttk
 import tkinter.scrolledtext as scrtext
 from tkinter import Listbox, messagebox, END, Scrollbar, PhotoImage
 import subprocess, threading, ipaddress, webbrowser
-import xml.etree.ElementTree as ET
 import csv, requests, time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import re
 from datetime import datetime, timedelta
+from pathlib import Path
 
-from result_export import RESULT_DIR, export_ip_port_results, has_positive_speed
+from result_export import RESULT_DIR, atomic_text_output, export_ip_port_results, normalize_result_filename
+from authorized_targets import read_scope, require_endpoints, require_speedtest_url
+from filter import parse_legacy_speedtest_results, write_speedtest_csv
 from speedtest_process import stop_all_speedtests
 from grouped_speedtest import run_grouped_speedtest
 from ui_bridge import post_ui, poll_ui_queue
 from scan_validation import is_windows_admin, validate_port_ranges, validate_rate
-from result_export import normalize_result_filename
+from scan_output import scan_xml_destination, temporary_scan_xml
+from xml_to_csv_parser_updated_no_duplicates import convert_xml
 
 _DIRECT_SESSIONS = threading.local()
+CANDIDATE_FILE = "06-提取反代了CF的ip及端口.txt"
+SCAN_CSV = "05-可视化扫描结果.csv"
+MASSCAN_EXECUTABLE = APP_DIR / "masscan.exe"
+NEW_LINK = "<输入 HTTPS 测速链接>"
 
 
 def get_direct_session():
@@ -33,26 +40,11 @@ def get_direct_session():
 
 
 def xml_2_csv(xml_file, csv_file):
-    data = set()
     try:
-        tree = ET.parse(xml_file)
-        root1 = tree.getroot()
-        for host in root1.findall("host"):
-            ip_address = host.find("address").get("addr")
-            ports = host.find("ports")
-            if ports:
-                for port in ports.findall("port"):
-                    port_number = port.get("portid")
-                    data.add((ip_address, port_number))
-
-        sorted_data = sorted(data, key=lambda x: (ipaddress.ip_address(x[0]), int(x[1])))
-        with open(csv_file, mode="w", newline="", encoding="GBK") as file:
-            writer = csv.writer(file)
-            writer.writerow(["IP 地址", "端口号"])
-            writer.writerows(sorted_data)
-        display2(f"1、已选的xml文件转换为csv完成，数据已成功写入 {csv_file}")
+        count = convert_xml(xml_file, csv_file)
+        display2(f"XML 转换完成，已向 {csv_file} 写入 {count} 条记录。")
         return True
-    except Exception as e:
+    except (OSError, ValueError) as e:
         display2(f"1、发生错误：{e}")
         return False
 
@@ -65,19 +57,18 @@ def check_port(ip: str, port: int) -> str:
     ip: 表示IP地址的字符串。
     port: 表示端口号的整数。
 
-    返回:
-    表示结果的字符串（'https_error' 或 'timeout'）。
+    返回候选、未匹配、超时或请求失败。只检查 HTTP 响应正文。
     """
     url = f"http://{ip}:{port}/cdn-cgi/trace"
     try:
         response = get_direct_session().get(url, timeout=1.5, allow_redirects=False)
         if "400 The plain HTTP request was sent to HTTPS port" in response.text and "cloudflare" in response.text or "visit_scheme=http" in response.text:
-            return "https_error"
-        return
+            return "candidate"
+        return "unmatched"
     except requests.exceptions.Timeout:
         return "timeout"
     except requests.exceptions.RequestException:
-        return
+        return "failed"
 
 
 def scan_ports(file_path: str) -> bool:
@@ -86,6 +77,7 @@ def scan_ports(file_path: str) -> bool:
         reader = csv.reader(csv_file)
         next(reader, None)
         rows = [(row[0], row[1]) for row in reader if len(row) >= 2]
+    require_endpoints(rows, scope_for_run)
 
     total_rows = len(rows)
     if total_rows == 0:
@@ -93,29 +85,30 @@ def scan_ports(file_path: str) -> bool:
         return False
     progress_start = 20
     progress_end = 75
-    with open("06-提取反代了CF的ip及端口.txt", "w") as file:
+    counts = dict.fromkeys(("candidate", "timeout", "failed", "unmatched"), 0)
+    with atomic_text_output(CANDIDATE_FILE, encoding="utf-8", newline="\n") as file:
         with ThreadPoolExecutor(max_workers=64) as executor:
             for start in range(0, total_rows, 100):
                 progress = progress_start + (progress_end - progress_start) * start / total_rows
                 set_progress(progress)
                 if stop_event.is_set():
-                    display2("第 2 步查找 CloudFlare 反代IP 的过程被强制停止！")
-                    display2(" ")
-                    return False
+                    raise InterruptedError("已停止候选检查。")
                 batch = rows[start:start + 100]
                 futures = {executor.submit(check_port, row[0], row[1]): row for row in batch}
                 for future in as_completed(futures):
                     if stop_event.is_set():
-                        display2("第 2 步查找 CloudFlare 反代IP 的过程被强制停止！")
-                        display2(" ")
-                        return False
+                        raise InterruptedError("已停止候选检查。")
                     ip_port = futures[future]
                     result = future.result()
-                    if result == "https_error":
+                    counts[result] += 1
+                    if result == "candidate":
                         file.write(f"{ip_port[0]}:{ip_port[1]}\n")
                 time.sleep(0.01)
     set_progress(progress_end)
-    display2("2、CloudFlare反代IP及端口号查找完成，数据已成功写入 06-提取反代了CF的ip及端口.txt")
+    display2(
+        f"候选 {counts['candidate']}，超时 {counts['timeout']}，请求失败 {counts['failed']}，"
+        f"未匹配 {counts['unmatched']}。仅依据 HTTP 正文，未验证 TLS 或站点身份。"
+    )
     return True
 
 
@@ -130,9 +123,9 @@ def txt_2_csv(txt_file, csv_file):
                     data.add((ip, port))
 
         sorted_data = sorted(data, key=lambda x: (ipaddress.ip_address(x[0]), int(x[1])))
-        with open(csv_file, mode="w", newline="", encoding="GBK") as file:
+        with atomic_text_output(csv_file, encoding="gbk", newline="") as file:
             writer = csv.writer(file)
-            writer.writerow(["IP 地址", "反代 CF 的端口"])
+            writer.writerow(["IP 地址", "候选端口"])
             writer.writerows(sorted_data)
         display2(f"3、txt可视化为csv文件完成，数据已成功写入 {csv_file}")
         return True
@@ -141,12 +134,13 @@ def txt_2_csv(txt_file, csv_file):
         return False
 
 
-def run_speed_test(input_file, output_file, max_threads=50):
+def run_speed_test(input_file, output_file):
     display2("按端口分组调用 CloudflareST，逐组测速并读取结构化 CSV。")
     return run_grouped_speedtest(
         input_file,
         output_file,
         speedtest_url_for_run,
+        authorized_scope=scope_for_run,
         progress=display2,
         should_stop=stop_event.is_set,
     )
@@ -161,16 +155,30 @@ def sort_key(item):
 speedtest_url_for_run = ""
 xml_file_for_run = ""
 result_filename_for_run = ""
+scope_for_run = ()
 
 
 def prepare_run_context():
     """Capture Tk variables on the UI thread before starting worker threads."""
-    global speedtest_url_for_run, xml_file_for_run, result_filename_for_run
-    speedtest_url_for_run = link_combobox.get()
+    global speedtest_url_for_run, xml_file_for_run, result_filename_for_run, scope_for_run
+    speedtest_url_for_run = require_speedtest_url(link_combobox.get().strip())
+    scope_for_run = read_scope(txt.get("1.0", tk.END).splitlines())
     xml_file_for_run = selected_xml_file.get()
     result_filename_for_run = massnametext.get().strip()
     if not result_filename_for_run and xml_file_for_run and os.path.isfile(xml_file_for_run):
         result_filename_for_run = os.path.splitext(os.path.basename(xml_file_for_run))[0]
+
+
+def confirm_network_task():
+    try:
+        prepare_run_context()
+    except ValueError as error:
+        messagebox.showerror("无法开始", str(error))
+        return False
+    return messagebox.askokcancel(
+        "确认授权范围",
+        "确认目标在第一页填写的自有或明确获授权的范围内，且已获准使用当前 HTTPS 测速链接。",
+    )
 
 
 def current_result_filename():
@@ -178,8 +186,8 @@ def current_result_filename():
 
 
 def _set_task_buttons(running):
-    state = "disabled" if running else "normal"
-    for button in (scanbtn, start_all_button, run_from_middle_button):
+    state = "disabled" if running or closing else "normal"
+    for button in (scanbtn, start_all_button, run_from_middle_button, convert_xml_button):
         button.config(state=state)
 
 
@@ -187,34 +195,6 @@ def set_task_running(running):
     global task_running
     task_running = running
     post_ui(_set_task_buttons, running)
-
-
-def parse_legacy_speedtest_results(input_file):
-    """Read pre-grouping 08 text files when reusing an old result."""
-    ip_regex = r"\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}"
-    port_regex = r"端口：(\d+),"
-    data = []
-    with open(input_file, "r", encoding="utf-8") as file:
-        lines = [line.strip() for line in file.readlines()]
-    for i, line in enumerate(lines):
-        ip_match = re.search(ip_regex, line)
-        if not ip_match:
-            continue
-        ip = ip_match.group()
-        values = line.split()
-        if not values or not has_positive_speed(values[-1]):
-            continue
-        port = None
-        for j in range(i - 1, -1, -1):
-            port_match = re.search(port_regex, lines[j])
-            if port_match:
-                port = port_match.group(1)
-                break
-        if port:
-            data.append([ip] + values[1:] + [port])
-        else:
-            display2(f"警告：未找到IP地址 {ip} 的端口号。")
-    return data
 
 
 def filter(input_file, output_file):
@@ -226,21 +206,20 @@ def filter(input_file, output_file):
         data = parse_legacy_speedtest_results(input_file)
 
     data.sort(key=sort_key)
-    with open(output_file, "w", encoding="GBK", newline="") as file:
-        writer = csv.writer(file)
-        writer.writerow(header)
-        writer.writerows(data)
-
-    ip_port_output_path = export_ip_port_results(data, current_result_filename())
+    result_name = normalize_result_filename(current_result_filename())
+    write_speedtest_csv(output_file, data, header=header)
+    ip_port_output_path = export_ip_port_results(data, result_name)
     display2(f"5、测速结果可视化提取完成，数据已成功写入 {output_file}")
     if ip_port_output_path is not None:
         display2(f"IP:端口结果已写入 {ip_port_output_path}")
+    elif (RESULT_DIR / result_name).is_file():
+        display2(f"本次未生成 {result_name}。磁盘上的同名文件为先前结果。")
     else:
         display2("未找到有效节点，未生成 IP:端口 结果文件。")
     display2(" ")
 
     if len(data) != 0:
-        display2("共找到了 " + str(len(data)) + " 个 CloudFlare 反代节点，如下所示：")
+        display2(f"收到 {len(data)} 条测速记录。测速结果不验证站点身份。")
         display2(" ")
         col_widths = [17, 7, 7, 9, 12, 15, 6]
         col_widths2 = [15, 5, 5, 7, 9, 12, 6]
@@ -248,22 +227,11 @@ def filter(input_file, output_file):
         for item in data:
             display2(format_row(item, col_widths))
     else:
-        display2("在当前选中的xml文件中未找到CF反代节点，建议更换xml文件或测速链接后重试，请保持直连！")
+        display2("本次没有可导出的正速度记录。")
         display2(" ")
 
-    for row in load_csv_data(output_file)[1:]:
+    for row in data:
         post_ui(treeview.insert, "", tk.END, values=row)
-
-    if os.path.exists("-tl"):
-        os.remove("-tl")
-
-
-def validate_ip_cidr(ip_list):
-    for ip in ip_list:
-        try:
-            ipaddress.ip_network(ip, strict=False)
-        except ValueError:
-            raise ValueError(f"IP地址检验不通过: {ip}")
 
 
 def _display(message):
@@ -294,52 +262,19 @@ def set_scan_progress(value):
     post_ui(scan_progress_var.set, value)
 
 
-def delete_file(filename):
-    try:
-        filepath = os.path.join(os.getcwd(), filename)
-        if os.path.exists(filepath):
-            os.remove(filepath)
-            display("0KB 的不完整文件 " + filename + " 已被删除。")
-            display(" ")
-        else:
-            display("文件名太长或不符合Windows命名规范，请自定义文件名。文件：" + filename + " 未定义！")
-            display(" ")
-    except Exception as e:
-        try:
-            display("删除文件时出错: " + str(e))
-            display(" ")
-        finally:
-            e = None
-            del e
-
-
-def run_masscan_and_update_output(ranges_str, massp, massrt, ranges_str_, custom_name):
-    global global_masscan_process
+def display_masscan_output(lines):
     current_sec = None
     no_1_line = True
-    output_name = custom_name or ranges_str_
-    startupinfo = subprocess.STARTUPINFO()
-    startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-    startupinfo.wShowWindow = subprocess.SW_HIDE
-    p1 = subprocess.Popen(
-        ["masscan.exe", ranges_str, "-p", massp, "--rate", massrt, "-oX", output_name + ".xml"],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        startupinfo=startupinfo,
-    )
-    global_masscan_process = p1
-    for line in iter(p1.stdout.readline, ""):
+    for line in lines:
         match = re.search(r"(\d+\.\d+)% done", line)
         if match:
-            percent_done = float(match.group(1))
-            set_scan_progress(percent_done)
-            if "100.00% done, waiting" in line:
+            set_scan_progress(float(match.group(1)))
+            if "100.00% done, waiting " in line:
                 if no_1_line:
                     no_1_line = False
                     display(" ")
                 else:
-                    sec = line.split("waiting ")[1].split("-secs")[0].strip()
+                    sec = line.split("waiting ", 1)[1].split("-secs", 1)[0].strip()
                     if sec == "-1":
                         sec = "0"
                     if sec != current_sec:
@@ -347,39 +282,79 @@ def run_masscan_and_update_output(ranges_str, massp, massrt, ranges_str_, custom
                         display_scan_waiting(line.replace("waiting -1-secs", "waiting 0-secs"))
             else:
                 display(line)
-        elif "GMT" in line:
-            time_str = line.split(" at ")[1].split(" GMT")[0]
+            continue
+        timestamp = re.search(r" at (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) GMT", line)
+        if timestamp:
+            time_str = timestamp.group(1)
             date_format = "%Y-%m-%d %H:%M:%S"
-            gmt_time = datetime.strptime(time_str, date_format)
-            china_time = gmt_time + timedelta(hours=8)
-            display(line.replace(time_str, china_time.strftime(date_format)).replace("GMT", "CST"))
-        else:
-            display(line)
+            try:
+                china_time = datetime.strptime(time_str, date_format) + timedelta(hours=8)
+            except ValueError:
+                pass
+            else:
+                line = line.replace(time_str, china_time.strftime(date_format)).replace("GMT", "CST")
+        display(line)
 
-    p1.stdout.close()
-    exit_code = p1.wait()
-    if exit_code == 0:
-        display("扫描成功结束 ~ ^_^ ~")
-        display(" ")
-        generated_xml = output_name + ".xml"
-        display(generated_xml + " 文件已生成~")
-        post_ui(update_xml_file_list, select_latest=True, selected_file=generated_xml)
-    else:
-        display(f"扫描被手动停止！退出码：{exit_code}")
-        display(" ")
-        delete_file(output_name + ".xml")
+
+def terminate_scan(process):
+    if process is not None and process.poll() is None:
+        try:
+            process.terminate()
+        except OSError:
+            if process.poll() is None:
+                raise
+
+
+def run_masscan_and_update_output(ranges_str, massp, massrt, destination):
+    global global_masscan_process
+    with temporary_scan_xml(destination) as output:
+        if scan_stop_event.is_set():
+            return
+        process = subprocess.Popen(
+            [str(MASSCAN_EXECUTABLE), ranges_str, "-p", massp, "--rate", massrt, "-oX", str(output.path)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            errors="replace",
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        global_masscan_process = process
+        try:
+            if scan_stop_event.is_set():
+                terminate_scan(process)
+            display_masscan_output(process.stdout)
+            exit_code = process.wait()
+            if scan_stop_event.is_set():
+                display("扫描已取消。")
+                return
+            if exit_code != 0:
+                raise RuntimeError(f"扫描程序退出码为 {exit_code}。")
+            generated_xml = output.publish().name
+            display(f"扫描完成，已生成 {generated_xml}。")
+            post_ui(update_xml_file_list, select_latest=True, selected_file=generated_xml)
+        finally:
+            try:
+                terminate_scan(process)
+                try:
+                    process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+            finally:
+                process.stdout.close()
+                global_masscan_process = None
 
 
 def preflight_masscan():
-    if not os.path.isfile("masscan.exe"):
-        display("未找到 masscan.exe，请将其放在程序目录中。")
+    if not MASSCAN_EXECUTABLE.is_file():
+        display("未找到程序目录中的 masscan.exe。仅转换 XML 无需此组件。")
         return False
     if not is_windows_admin():
         display("Masscan 需要管理员权限。请右键程序，选择“以管理员身份运行”。")
         return False
     try:
         result = subprocess.run(
-            ["masscan.exe", "--iflist"],
+            [str(MASSCAN_EXECUTABLE), "--iflist"],
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             encoding="gbk",
@@ -387,93 +362,62 @@ def preflight_masscan():
             timeout=10,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-        if result.returncode != 0:
-            display("Npcap/WinPcap 自检失败，请安装 Npcap（勾选 WinPcap 兼容模式）后重试。")
+        if result.returncode != 0 or not re.search(r"(?m)^\s*\d+\s+\S+.*\(", result.stdout):
+            display("自检未找到可用网卡。请检查 Npcap 和当前权限。")
             display(result.stdout)
             return False
     except (OSError, subprocess.TimeoutExpired) as e:
-        display(f"Masscan/Npcap 自检失败: {e}")
+        display(f"Masscan/Npcap 自检失败：{e}")
         return False
     return True
 
 
 def Startmasscan():
-    global task_running
     if task_running:
         display("已有任务正在运行，请先等待完成或停止当前任务。")
         return
     txt_output.focus_set()
-    original_text = txt.get("0.0", tk.END)
-    seen = set()
-    unique_lines = []
-    for line in original_text.splitlines():
-        stripped = line.strip()
-        if stripped and stripped not in seen:
-            seen.add(stripped)
-            unique_lines.append(stripped)
-    ranges_str = " ".join(unique_lines)
-    ranges = [line for line in original_text.splitlines() if line.strip()]
-    ranges_str0 = " ".join(ranges)
-    if ranges_str0 != ranges_str:
-        display("IP段有重复值或空格符号，已修改完好！")
-        display(" ")
-        txt.delete("0.0", END)
-        txt.insert(tk.INSERT, "\n".join(unique_lines))
-
     massp = massporttext.get()
     massrt = massratetext.get()
     custom_name = massnametext.get().strip()
     try:
-        validate_ip_cidr(ranges_str.split())
+        scope = read_scope(txt.get("1.0", tk.END).splitlines())
+        ranges_str = " ".join(str(network) for network in dict.fromkeys(scope))
         validate_port_ranges(massp)
         validate_rate(massrt)
-        if custom_name:
-            normalize_result_filename(custom_name)
-    except ValueError as e:
-        display(e)
+        destination = scan_xml_destination(APP_DIR, custom_name or datetime.now().strftime("scan-%Y%m%d-%H%M%S"))
+        if destination.exists():
+            raise FileExistsError(f"已存在 {destination.name}，请指定另一个结果文件名。")
+    except (OSError, ValueError) as e:
+        display(str(e))
         return
-    if not preflight_masscan():
+    if not messagebox.askokcancel("确认授权范围", "确认仅扫描上方填写的自有或明确获授权的 IP 范围。"):
         return
-
-    prepare_run_context()
-    display("所有的 IP 地址和参数都符合规定，可继续执行~")
-    display(" ")
-    ranges_str_ = ranges_str.replace("/", "_") if "/" in ranges_str else ranges_str
-    output_name = custom_name or ranges_str_
-    display("开始执行以下扫描命令：")
-    display(f"masscan.exe {ranges_str} -p {massp} --rate {massrt} -oX {output_name}.xml")
-    display(" ")
+    scan_stop_event.clear()
     set_task_running(True)
     try:
-        thread = threading.Thread(
-            target=masscan_worker,
-            args=(ranges_str, massp, massrt, ranges_str_, custom_name),
-        )
-        thread.start()
-    except Exception as e:
+        threading.Thread(target=masscan_worker, args=(ranges_str, massp, massrt, destination)).start()
+    except RuntimeError as e:
         set_task_running(False)
-        display(f"扫描启动失败: {e}")
+        display(f"扫描启动失败：{e}")
 
 
-def masscan_worker(ranges_str, massp, massrt, ranges_str_, custom_name):
-    global global_masscan_process
+def masscan_worker(ranges_str, massp, massrt, destination):
     try:
-        run_masscan_and_update_output(ranges_str, massp, massrt, ranges_str_, custom_name)
-    except Exception as e:
-        display(f"扫描执行失败: {e}")
+        if not scan_stop_event.is_set() and preflight_masscan():
+            run_masscan_and_update_output(ranges_str, massp, massrt, destination)
+    except (OSError, RuntimeError, ValueError) as e:
+        display(f"扫描执行失败：{e}")
     finally:
-        global_masscan_process = None
         set_task_running(False)
 
 
 def stop_masscan():
-    global global_masscan_process
-    if global_masscan_process is not None:
-        global_masscan_process.terminate()
-        display(" ")
-        display("扫描已被手动停止。")
-        display(" ")
-        global_masscan_process = None
+    scan_stop_event.set()
+    try:
+        terminate_scan(global_masscan_process)
+    except OSError as error:
+        display(f"停止扫描时出错：{error}")
 
 
 def cleanGui():
@@ -518,21 +462,21 @@ def save_text_to_file(file_path, text):
         file.write(text)
 
 
-def init_ip_text_box(txt):
-    default_ips = load_text_from_file("ip_ranges.txt", "199.15.***.***\n199.15.**.0/24")
-    txt.insert(tk.INSERT, default_ips)
-
-
 def init_port_entry(entry):
-    default_ports = load_text_from_file("port_ranges.txt", "22,80,443,8080,13000-14000,18080-18100")
+    default_ports = load_text_from_file("port_ranges.txt", "443")
     entry.set(default_ports)
 
 
 def list_xml_files(path):
     """ 列出指定路径下的所有 XML 文件并按最后修改时间排序 """
-    xml_files = [f for f in os.listdir(path) if f.endswith(".xml")]
-    xml_files.sort(key=(lambda x: os.path.getmtime(os.path.join(path, x))), reverse=True)
-    return xml_files
+    candidates = []
+    for file in Path(path).glob("*.xml"):
+        try:
+            if file.is_file():
+                candidates.append((file.stat().st_mtime, file.name))
+        except FileNotFoundError:
+            continue
+    return [name for _, name in sorted(candidates, reverse=True)]
 
 
 def update_xml_file_list(select_latest=False, selected_file=None):
@@ -553,74 +497,66 @@ def update_xml_file_list(select_latest=False, selected_file=None):
 
 def load_links():
     try:
-        with open("links.txt", "r") as file:
-            lines = file.readlines()
-            if not lines:
-                return (
-                 [
-                  default_link], 0)
-            links = [line.strip() for line in lines if line.strip() if not line.strip().startswith("index:")]
-            last_index_line = next((line.strip() for line in lines if line.strip().startswith("index:")), "index:0")
-            last_index = int(last_index_line.split(":")[1])
-            return ([default_link] + [link for link in links if link != default_link], last_index)
-    except FileNotFoundError:
-        with open("links.txt", "w") as file:
-            file.write(default_link + "\n")
-        return (
-         [
-          default_link], 0)
+        lines = Path("links.txt").read_text(encoding="utf-8-sig").splitlines()
+    except (OSError, UnicodeError):
+        return [], ""
+    links = []
+    selected = ""
+    for line in lines:
+        line = line.strip()
+        if line.startswith("selected:"):
+            selected = line[len("selected:"):]
+            continue
+        try:
+            link = require_speedtest_url(line)
+        except ValueError:
+            continue
+        if link not in links:
+            links.append(link)
+    return links, selected if selected in links else ""
 
 
 def save_links():
-    with open("links.txt", "w") as file:
-        file.write(default_link + "\n")
-        for link in link_combobox["values"]:
-            if link not in ["<自定义链接>", default_link]:
-                file.write(link + "\n")
-
-        file.write(f"index:{link_combobox.current()}\n")
+    links = [link for link in link_combobox["values"] if link != NEW_LINK]
+    selected = link_combobox.get()
+    config_path = Path("links.txt")
+    if links or config_path.exists():
+        with atomic_text_output(config_path, encoding="utf-8", newline="\n") as file:
+            file.writelines(f"{link}\n" for link in links)
+            if selected in links:
+                file.write(f"selected:{selected}\n")
 
 
 def link_selected(event):
-    if selected_link.get() == "<自定义链接>":
-        link_combobox.config(state="normal")
-        link_combobox.delete(0, tk.END)
-    else:
-        if selected_link.get() in link_combobox["values"][:-1]:
-            link_combobox.config(state="normal")
-        else:
-            link_combobox.config(state="readonly")
+    if link_combobox.get() == NEW_LINK:
+        link_combobox.set("")
+    link_combobox.config(state="normal")
 
 
 def update_or_add_link(*args):
-    current_link = link_combobox.get()
-    values = list(link_combobox["values"])
-    if current_link == default_link or current_link == "<自定义链接>":
-        return
-    if current_link in values:
-        existing_index = values.index(current_link)
-        values[existing_index] = current_link
-    else:
-        custom_link_index = values.index("<自定义链接>")
-        values.insert(custom_link_index, current_link)
-    link_combobox["values"] = values
-    link_combobox.set(current_link)
-    save_links()
-    link_combobox.config(state="readonly")
+    try:
+        link = require_speedtest_url(link_combobox.get().strip())
+        links = [item for item in link_combobox["values"] if item != NEW_LINK]
+        if link not in links:
+            links.append(link)
+        link_combobox["values"] = (*links, NEW_LINK)
+        link_combobox.set(link)
+        save_links()
+    except (OSError, ValueError) as error:
+        messagebox.showerror("无法保存链接", str(error))
 
 
 def delete_link(event):
     selected = link_combobox.get()
-    if selected:
-        if selected != "<自定义链接>":
-            if selected != default_link:
-                values = list(link_combobox["values"])
-                current_index = values.index(selected)
-                values.remove(selected)
-                link_combobox["values"] = values
-                next_index = min(current_index, len(values) - 2)
-                link_combobox.current(next_index)
-                save_links()
+    links = [item for item in link_combobox["values"] if item != NEW_LINK]
+    if selected in links:
+        links.remove(selected)
+        link_combobox["values"] = (*links, NEW_LINK)
+        link_combobox.set("")
+        try:
+            save_links()
+        except OSError as error:
+            messagebox.showerror("无法保存链接", str(error))
 
 
 def display2(str):
@@ -640,7 +576,7 @@ def format_row(row, col_widths):
 
 def execute_step_1():
     try:
-        if not xml_2_csv(xml_file_for_run, "05-可视化扫描结果.csv"):
+        if not xml_2_csv(xml_file_for_run, SCAN_CSV):
             return False
         display2(" ")
         set_progress(20)
@@ -653,11 +589,14 @@ def execute_step_1():
 
 def execute_step_2():
     try:
-        if not scan_ports("05-可视化扫描结果.csv"):
+        if not scan_ports(SCAN_CSV):
             return False
         display2(" ")
         time.sleep(1)
         return True
+    except InterruptedError as e:
+        display2(str(e))
+        return False
     except Exception as e:
         display2(f"执行步骤 2 时出错: {e}")
         return False
@@ -665,7 +604,7 @@ def execute_step_2():
 
 def execute_step_3():
     try:
-        if not txt_2_csv("06-提取反代了CF的ip及端口.txt", "07-提取反代了CF的ip及端口.csv"):
+        if not txt_2_csv(CANDIDATE_FILE, "07-提取反代了CF的ip及端口.csv"):
             return False
         display2(" ")
         set_progress(80)
@@ -679,11 +618,14 @@ def execute_step_3():
 def execute_step_4():
     try:
         global structured_speedtest_results
-        structured_speedtest_results = run_speed_test("06-提取反代了CF的ip及端口.txt", "08-针对性测速结果完整文件.txt")
+        structured_speedtest_results = run_speed_test(CANDIDATE_FILE, "08-针对性测速结果完整文件.txt")
         display2(" ")
         set_progress(99)
         time.sleep(1)
         return True
+    except InterruptedError as e:
+        display2(str(e))
+        return False
     except Exception as e:
         display2(f"执行步骤 4 时出错: {e}")
         return False
@@ -701,19 +643,42 @@ def execute_step_5():
         return False
 
 
+def convert_selected_xml():
+    if task_running:
+        return
+    xml_file = selected_xml_file.get()
+    if not os.path.isfile(xml_file):
+        messagebox.showerror("无法转换", "请先选择 XML 文件。")
+        return
+    set_task_running(True)
+
+    def convert():
+        try:
+            set_progress(100 if xml_2_csv(xml_file, SCAN_CSV) else 0)
+        finally:
+            set_task_running(False)
+
+    try:
+        threading.Thread(target=convert).start()
+    except RuntimeError as error:
+        set_task_running(False)
+        display2(f"无法启动转换：{error}")
+
+
 def start_execution():
     global structured_speedtest_results
     if task_running:
         display2("已有任务正在运行，请勿重复启动。")
         return
-    prepare_run_context()
-    structured_speedtest_results = None
-    xml_file = xml_file_for_run
+    xml_file = selected_xml_file.get()
     if not xml_file or not os.path.isfile(xml_file):
         set_progress(0)
         display2("未选择有效的 XML 文件，一键运行已取消。请先在 2-1 中选择扫描结果。")
         messagebox.showerror("无法开始", "请先在 2-1 中选择有效的 XML 扫描结果文件。")
         return
+    if not confirm_network_task():
+        return
+    structured_speedtest_results = None
 
     for item in treeview.get_children():
         treeview.delete(item)
@@ -757,10 +722,9 @@ def run_from_middle_execution():
     if task_running:
         display2("已有任务正在运行，请勿重复启动。")
         return
-    prepare_run_context()
+    if not confirm_network_task():
+        return
     structured_speedtest_results = None
-    display2("恭喜你来尝试高级功能选项！~")
-    display2(" ")
     for item in treeview.get_children():
         treeview.delete(item)
 
@@ -789,20 +753,6 @@ def execute_steps_in_thread2():
         display2(f"执行步骤时出错: {e}")
     finally:
         set_task_running(False)
-
-
-def load_csv_data(filename, encoding='utf-8'):
-    data = []
-    try:
-        with open(filename, newline="", encoding=encoding) as csvfile:
-            reader = csv.reader(csvfile)
-            data = list(reader)
-    except UnicodeDecodeError:
-        with open(filename, newline="", encoding="gbk") as csvfile:
-            reader = csv.reader(csvfile)
-            data = list(reader)
-
-    return data
 
 
 def on_treeview_select(event):
@@ -921,23 +871,36 @@ def on_tab_changed(event):
 
 
 def on_closing():
+    global closing
+    if closing:
+        return
     if messagebox.askokcancel("退出", "确定要退出吗？"):
-        current_ips = txt.get("1.0", tk.END).strip()
-        save_text_to_file("ip_ranges.txt", current_ips)
-        current_ports = massporttext.get()
-        save_text_to_file("port_ranges.txt", current_ports)
-        save_links()
+        closing = True
+        _set_task_buttons(True)
+        try:
+            save_text_to_file("port_ranges.txt", massporttext.get())
+            save_links()
+        except OSError as error:
+            messagebox.showerror("无法保存链接", str(error))
         stop_event.set()
-        if global_masscan_process is not None and global_masscan_process.poll() is None:
-            global_masscan_process.terminate()
+        stop_masscan()
         stop_all_speedtests()
+        wait_for_tasks_on_close()
+
+
+def wait_for_tasks_on_close():
+    if task_running:
+        root.after(50, wait_for_tasks_on_close)
+    else:
         root.destroy()
 
 
 global_masscan_process = None
 task_running = False
+closing = False
 structured_speedtest_results = None
 stop_event = threading.Event()
+scan_stop_event = threading.Event()
 sort_id = 0
 result_table_resize_passes = 0
 root = tk.Tk()
@@ -955,13 +918,13 @@ notebook = ttk.Notebook(root)
 notebook.pack(expand=True, fill="both")
 frame1 = ttk.Frame(notebook)
 frame2 = ttk.Frame(notebook)
-notebook.add(frame1, text="1. Masscan 扫描自定义 IP 段所在线路开放的端口")
-notebook.add(frame2, text="2. Python 寻找 CloudFlare 反代 IP:端口 并测速")
+notebook.add(frame1, text="1. 授权范围与扫描")
+notebook.add(frame2, text="2. XML 转换与候选测速")
 masscanframe = ttk.Frame(frame1)
 masscanframe.pack(side=(tk.BOTTOM), fill="x")
 pythonframe = ttk.Frame(frame2)
 pythonframe.pack(side=(tk.TOP), fill="x")
-label_ip = tk.Label(frame1, text="1-1：输入单个IP地址或CIDR格式IP地址，每行一个：", anchor="w")
+label_ip = tk.Label(frame1, text="1-1：填写自有或获授权的 IP/CIDR，每行一个。离线转换无需填写。", anchor="w")
 label_ip.pack(fill="x")
 txt = scrtext.ScrolledText(frame1, width=40, height=7, undo=True)
 txt["font"] = ('consolas', '12')
@@ -979,14 +942,13 @@ txt_output.focus_set()
 scan_progress_var = tk.DoubleVar()
 scan_progress_bar = ttk.Progressbar(masscanframe, variable=scan_progress_var, maximum=100)
 scan_progress_bar.pack(fill="x", padx=5, pady=2)
-init_ip_text_box(txt)
 massporttext = tk.StringVar()
 label_port = tk.Label(masscanframe, text="1-3：用英文逗号 ',' 单个隔开，可以添加英文短横线 '-' 连接端口范围：", anchor="w")
 label_port.pack(fill="x")
 init_port_entry(massporttext)
 massport = ttk.Entry(masscanframe, width=15, justify="center", textvariable=massporttext)
 massport.pack(expand=True, fill="x")
-label_rate = tk.Label(masscanframe, text="1-4：扫描速率（默认 10000 pps；高性能网络可自行调高）：", anchor="w")
+label_rate = tk.Label(masscanframe, text="1-4：扫描速率（每秒数据包数）", anchor="w")
 label_rate.pack(fill="x")
 massratetext = tk.StringVar()
 massratetext.set("10000")
@@ -1008,7 +970,7 @@ clearbtn = tk.Button(masscanframe, text="全部清空", command=cleanGui)
 clearbtn.pack(expand=True, fill="x")
 openexplorer = tk.Button(masscanframe, text="打开输出文件夹", command=openExplorer)
 openexplorer.pack(expand=True, fill="x")
-lbldata = tk.Label(masscanframe, text="【默认扫描结果将被保存为：“按空格隔开的每行 IP 地址”.xml】")
+lbldata = tk.Label(masscanframe, text="默认按时间命名 XML，已有同名文件会保留。")
 lbldata.pack(expand=True, fill="x")
 link = tk.Label(masscanframe, text="© EzXxY", fg="blue", cursor="hand2")
 link.pack()
@@ -1024,31 +986,31 @@ xml_file_label.pack(fill="x")
 xml_file_option_menu = (tk.OptionMenu)(pythonframe, selected_xml_file, *xml_files)
 xml_file_option_menu.pack()
 xml_file_option_menu.bind("<Button-1>", lambda e: update_xml_file_list())
-start_label = tk.Label(pythonframe, text="2-2：切换测速链接（默认的不能用时，再切换到自定义添加的链接，鼠标右击已选好链接可删除）：", anchor="w")
+start_label = tk.Label(pythonframe, text="2-2：输入有权使用的 HTTPS 测速链接。右键可删除已保存链接。", anchor="w")
 start_label.pack(fill="x")
 speedtest_frame = tk.Frame(pythonframe)
 speedtest_frame.pack(fill="both", expand=True)
-default_link = "https://speed.cloudflare.com/__down?bytes=10000000"
-links, last_index = load_links()
-selected_link = tk.StringVar()
+links, last_link = load_links()
+selected_link = tk.StringVar(value=last_link)
 link_combobox = ttk.Combobox(speedtest_frame, textvariable=selected_link, width=63)
-link_combobox["values"] = (*links, *('<自定义链接>', ))
+link_combobox["values"] = (*links, NEW_LINK)
 link_combobox.grid(column=0, row=0, padx=15, pady=2, sticky="ew")
-last_index = min(last_index, len(link_combobox["values"]) - 1)
 link_combobox.bind("<<ComboboxSelected>>", link_selected)
-link_combobox.current(last_index)
-link_combobox.config(state="readonly")
 link_combobox.bind("<Return>", update_or_add_link)
 link_combobox.bind("<Button-3>", delete_link)
 add_link_button = tk.Button(speedtest_frame, text="保存", command=update_or_add_link)
 add_link_button.grid(column=1, row=0, padx=0, pady=5, sticky="w")
-start_label = tk.Label(pythonframe, text="2-3：一键寻找 CloudFlare 反代 IP 及其端口号并针对性测速：", anchor="w")
+start_label = tk.Label(pythonframe, text="2-3：离线转换 XML，或在授权范围内检查候选和测速。", anchor="w")
 start_label.pack(fill="x")
-start_all_button = tk.Button(pythonframe, text="一键运行", command=start_execution)
-start_all_button.pack(expand=True, fill="x")
+run_buttons = ttk.Frame(pythonframe)
+run_buttons.pack(fill="x")
+convert_xml_button = tk.Button(run_buttons, text="仅转换 XML（离线）", command=convert_selected_xml)
+convert_xml_button.pack(side="left", expand=True, fill="x")
+start_all_button = tk.Button(run_buttons, text="检查候选并测速", command=start_execution)
+start_all_button.pack(side="left", expand=True, fill="x")
 stop_execution_button = tk.Button(pythonframe, text="强制停止", command=stop_execution)
 stop_execution_button.pack(expand=True, fill="x")
-run_from_middle_button = tk.Button(pythonframe, text="自定义'06-提取反代了CF的ip及端口.txt'，直接针对性测速（高级模式）", command=run_from_middle_execution)
+run_from_middle_button = tk.Button(pythonframe, text="从已有 06 候选文件测速", command=run_from_middle_execution)
 run_from_middle_button.pack(expand=True, fill="x")
 progress_var = tk.DoubleVar()
 progress_bar = ttk.Progressbar(pythonframe, variable=progress_var, maximum=100)

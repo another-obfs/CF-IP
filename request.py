@@ -1,53 +1,67 @@
+import argparse
 import csv
-import requests
-import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+import time
 
-def check_port(ip: str, port: int) -> str:
-    """
-    向给定IP和端口发送GET请求，返回特定响应或超时指示。
+import requests
 
-    参数:
-    ip: 表示IP地址的字符串。
-    port: 表示端口号的整数。
+from authorized_targets import read_scope, require_endpoints
+from result_export import atomic_text_output
 
-    返回:
-    表示结果的字符串（'https_error' 或 'timeout'）。
-    """
+
+def check_port(ip, port):
+    """Classify the HTTP response as a candidate, without verifying TLS identity."""
     url = f"http://{ip}:{port}/cdn-cgi/trace"
     try:
-        # 禁用重定向，并设置超时为 1.5 秒
         response = requests.get(url, timeout=1.5, allow_redirects=False)
-        if ("400 The plain HTTP request was sent to HTTPS port" in response.text and "cloudflare" in response.text) or "visit_scheme=http" in response.text:
-            return 'https_error'
-        return None
+        body = response.text
+        if ("400 The plain HTTP request was sent to HTTPS port" in body and "cloudflare" in body) or "visit_scheme=http" in body:
+            return "candidate"
+        return "unmatched"
     except requests.exceptions.Timeout:
-        return 'timeout'
+        return "timeout"
     except requests.exceptions.RequestException:
-        return None
+        return "failed"
 
-def scan_ports(file_path: str) -> None:
-    """Read the scan CSV using only the standard library."""
-    with open(file_path, 'r', encoding='gbk', newline='') as csv_file:
+
+def scan_ports(file_path, authorized_scope):
+    with open(file_path, "r", encoding="gbk", newline="") as csv_file:
         reader = csv.reader(csv_file)
         next(reader, None)
         rows = [(row[0], row[1]) for row in reader if len(row) >= 2]
+    require_endpoints(rows, authorized_scope)
 
-    with open('06-提取反代了CF的ip及端口.txt', 'w') as file:
+    counts = dict.fromkeys(("candidate", "timeout", "failed", "unmatched"), 0)
+    with atomic_text_output("06-提取反代了CF的ip及端口.txt", encoding="utf-8", newline="\n") as file:
         for start in range(0, len(rows), 100):
             batch = rows[start:start + 100]
             with ThreadPoolExecutor() as executor:
-                futures = {
-                    executor.submit(check_port, row[0], row[1]): row
-                    for row in batch
-                }
+                futures = {executor.submit(check_port, *row): row for row in batch}
                 for future in as_completed(futures):
-                    ip_port = futures[future]
                     result = future.result()
-                    if result == 'https_error':
-                        file.write(f"{ip_port[0]}:{ip_port[1]}\n")
+                    counts[result] += 1
+                    if result == "candidate":
+                        ip, port = futures[future]
+                        file.write(f"{ip}:{port}\n")
             time.sleep(0.01)
+    return counts
 
-# 使用示例
-file_path = './05-可视化扫描结果.csv'  # 替换为CSV文件的实际路径
-scan_ports(file_path)
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="在明确授权的范围内检查 HTTP 候选。")
+    parser.add_argument("--authorized-targets", required=True, type=Path, help="自有或明确获授权的 IP/CIDR 文件")
+    args = parser.parse_args(argv)
+    try:
+        scope = read_scope(args.authorized_targets.read_text(encoding="utf-8-sig").splitlines())
+        counts = scan_ports("05-可视化扫描结果.csv", scope)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
+    print(
+        f"候选 {counts['candidate']}，超时 {counts['timeout']}，请求失败 {counts['failed']}，"
+        f"未匹配 {counts['unmatched']}。仅依据 HTTP 正文，未验证 TLS 或站点身份。"
+    )
+
+
+if __name__ == "__main__":
+    main()

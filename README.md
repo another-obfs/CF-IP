@@ -1,205 +1,35 @@
-## 1. 期望目标：
+# CF-IP
 
+Windows 图形界面和命令行工具，支持离线转换 Masscan XML、整理旧版测速日志，以及对自有或明确获授权的目标进行检查。
 
->  ① 使用开源的 masscan 工具寻找好线路 IP 下开放的端口；
+## 先试离线示例
 
+- **Windows 解压包**：从解压目录打开 CF-IP，在第二页选择内附的 **offline-scan.xml**，点击 **仅转换 XML（离线）**。
+- **源码目录**：执行下面的转换。只需要 Python 标准库。可传一个 XML 文件，也可传一个目录。目录内的记录会合并、去重并一次性写入 CSV。
 
->  ② 使用 Python 调用 CloudFlare 的公开 API【/cdn-cgi/trace】，寻找反代了 CF 的 IP 及套了 TLS 的端口；
+~~~powershell
+python xml_to_csv_parser_updated_no_duplicates.py examples 05-可视化扫描结果.csv
+~~~
 
+示例中使用文档保留地址。离线转换无需联网、授权列表、驱动或外部程序。已有旧版 08 测速文本时，可运行 **filter.py**，并可传入自定义 TXT 文件名。
 
->  ③ 针对找到的【IP:port】分组测速，寻找自己网络下的优选 IP 及端口。
+## 使用自己的目标
 
+主动检查前，在 GUI 第一页填写本次授权的 IP 或规范 CIDR，每行一项。导入 XML 后，候选检查会先检查文件中全部目标是否落在这个范围内，候选测速也会重新校验输入。请为测速提供自有或获准使用的 HTTPS 链接。首次启动的目标与测速链接均为空，原有目标配置不会自动载入。
 
-## 2. 使用开源的 masscan 工具寻找好线路 IP 下向大众都公开开放的端口
+命令行入口 **request.py** 和 **SpeedTest.py** 均要求 **--authorized-targets** 指向本地 UTF-8 授权范围文件。测速还需要 **--url**，可选 **--result-name** 指定最终 TXT。两个主动检测入口目前接受 IPv4 地址与 1–65535 的端口。
 
-&emsp;&emsp;据  **masscan**  自己官方介绍，他们家这个开源的工具可以在 5 分钟之内扫描全网所有的服务器端口开放情况，[GitHub 链接](https://github.com/robertdavidgraham/masscan)。我们作为小用户，只需要找适合自己网站服务器的优质线路全段 IP 下的端口即可，之后的用途很广泛，本篇以 **使用 SaaS 回源，让海内外华人同胞高速访问你的网站服务** 为例，介绍全部操作流程。
+主动功能需要用户自行准备对应外部组件，把已核验的程序放在应用目录。Masscan 扫描需管理员权限和可用的 Npcap 网卡。Windows 包默认提供离线功能，详情见 [Windows 构建与发布](docs/windows-build.md)。
 
-&emsp;&emsp;建议使用 Linux 服务器完成这一步的操作，最好是 Debian 或者 Ubuntu 系统。
+## 结果文件
 
-```bash
-# 安装 masscan
-apt install masscan
-```
+- **05 CSV** 是从 XML 提取的地址和端口，可用于离线查看。
+- **06 TXT / 07 CSV** 记录根据 HTTP 响应特征得到的候选。界面会统计候选、超时、请求失败和未匹配。候选结果没有验证 TLS 或站点身份。
+- **08 TXT** 是测速日志。完成后再替换先前文件。
+- **09 CSV / 最终端口IP结果** 来自结构化测速结果。只在有正速度记录时写出本次 TXT，旧同名文件在本次结果为空时会保留，并显示为先前结果。旧版 08 日志可单独使用离线转换入口。
 
-&emsp;&emsp;高效使用这个工具，寻找好线路的多个IP段下全部公开开放的端口号。以 **搬瓦工 HK85** 这条线路为例，如果要用机器上的其他网络接口（比如 warp）来扫描，在命令后面加上 **【--interface warp】** 即可。
+扫描 XML 先写入临时文件，成功完成并通过 XML 校验后才发布。遇到已有同名 XML 时请选择新名称。缺省文件名按时间生成。
 
-```bash
-# 快速寻找反代了 CF 的 IP 及端口，并保存成 .xml 文件
-masscan 149.62.46.0/24 149.62.47.0/24 157.119.100.0/24 157.119.101.0/24 -p0-65535 -oX scan_HK85_2023-12-16.xml --rate 10000
-```
+## 开发与发布
 
-&emsp;&emsp;稍等几分钟就找完并保存到当前路径下了，可以看到，masscan 支持多个 CIDR 形式的 IP 段扫描，上面的命令扫描的是 4 个 24 位网络前缀的 IP 全段，如果不知道 CIDR 的表示方法，请查看[这里的 CIDR 网络地址计算器](https://www.sioe.cn/xinqing/CIDR.php)。命令中 **-p** 紧跟着的是要扫描的端口范围，可以是这样的大范围，也可以是 **-p80,443,2052** 这样的小范围。 **-oX** 代表输出的是一个xml文件。 **--rate** 表示每秒扫描包数，GUI 默认使用较稳妥的 **10000 pps**，高性能网络可再自行调高，避免家用路由器丢包或过载。
-
----
-
->  如何自己找优质线路 CIDR 格式的 IP 地址呢？
-
-&emsp;&emsp;用 ipinfo.io 查厂商的 ASN 编号即可，比如这个搬瓦工 HK85 的 ASN 是 AS9312，那么查询他家所有 IP 段的网址为：[ipinfo.io/AS9312](https://ipinfo.io/AS9312)，只知道某家的一个测试 IP，可以来我搭建的批量查 IP 的网站查询他家的 ASN 值：[ip.ezxxy.work](https://ip.ezxxy.work)。因为我的网页是用 VUE 写的，所以第一次加载会稍微慢一点，以后的加载就很快，哈哈。如果想要看他家 IPv4 的上游关系图表，链接在这里：[bgp.he.net/AS9312#_graph4](https://bgp.he.net/AS9312#_graph4)。
-
-&emsp;&emsp;这就是 **搬瓦工HK85 ASN9312** 现阶段的 IPv4 地址范围和其他托管域。
-
-![厂家 ASN 下的 IP 地址范围](https://ezxxy.github.io/img/03-反代IP/IP地址.png) 
-![厂家 ASN 下的其他托管域](https://ezxxy.github.io/img/03-反代IP/其他托管域.png) 
-
----
-
-## 3. 使用 Python 调用 CloudFlare 的 API，快速找套了 tls 的 IP:port
-
-&emsp;&emsp;点击链接下载我的 Python 代码和适用于 Windows 的一步一步的 .bat 批处理文件压缩包，[下载链接](https://urls.ezxxy.work/CF)。刚刚开源到了 [GitHub](https://github.com/EzXxY/CF-IP)，你也可以来给我按一个 Star⭐  呦！
-
-&emsp;&emsp;将上一步提取出的 **scan_HK85_2023-12-16.xml** 文件放到下载并解压好的 **CF-IP-1.0.zip** 文件目录下。除了 Python 安装好自带的标准库之外，只需要安装 **requests** 这个第三方库即可执行以下内容的全部 Python 程序。可以在当前路径下的命令行窗口中执行以下语句进行安装。
-
-```bash
-pip install -r requirements.txt
-```
-
-&emsp;&emsp;如果是 Windows 用户，请直接按顺序双击 **00-可视化扫描结果.bat** 、 **01-提取反代了CF的ip及端口.bat** 和  **02-可视化排序成csv.bat** ，等待执行完成即可看到 **05-可视化扫描结果.csv** 、 **06-提取反代了CF的ip及端口.txt** 和  **07-提取反代了CF的ip及端口.csv**  这三个文件。
-
-&emsp;&emsp;如果是 Linux 用户，请打开 **000-执行顺序，Windows系统直接按顺序双击bat文件即可.txt** 这个文件一步一步执行即可。此处只需要执行：
-
-```bash
-# 将第一步提取的，放到当前路径下的任意名字的.xml 文件转化为 05-可视化扫描结果.csv 文件
-python xml_to_csv_parser_updated_no_duplicates.py ./ ./05-可视化扫描结果.csv
-
-# 测试扫描到的端口是否为反代了 CloudFlare 的 CDN 时，GUI 会忽略系统代理并直接连接，这一步时间比较久，会输出 06-提取反代了CF的ip及端口.txt 这么一个每行都是 IP:port 的反代了 CF 的 IP 的形式
-python request.py
-
-# 将 txt 转化为 csv
-python txt_2_csv.py ./06-提取反代了CF的ip及端口.txt ./07-提取反代了CF的ip及端口.csv
-```
-
-&emsp;&emsp;这一步到这里，不同系统都会得到想要的套了 tls 的 IP:port 形式的 txt 和更加便于人类观察和分析的可视化的 csv 文件了。以下是对  **request.py**  这一文件的简单解释，不需要修改参数的小伙伴，可以直接看 4.XXX 了。
-
----
-
-&emsp;&emsp;这个 Python 文件是在给扫描得到的 .xml 经过转化、排序为 **05-可视化扫描结果.csv** 这一文件的每一个  **IP**  和  **端口号**  并行发送 http 请求（每 1.51 秒并行发送 100 个请求并处理），请求的链接为 **http://IP:port/cdn-cgi/trace** ，如果得到了这个端口反代了 CloudFlare 的 CDN，则记录在 **06-提取反代了CF的ip及端口.txt** 文件中，如果请求超过了 1.5 秒没有响应或者不是反代了 CF 的 IP及端口，则丢弃。实测处理 160000 行 IP 和 端口 的 csv 文件，需要一个小时左右，6000 行的只需要不到 3 分钟。以下是详细的 Python 文件，懂的可以简单看看，并按照自己的意愿修改这些参数。
-
- **【request.py】** 
-
-```python
-import csv
-import requests
-import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
-
-def check_port(ip: str, port: int) -> str:
-    """
-    向给定IP和端口发送GET请求，返回特定响应或超时指示。
-
-    参数:
-    ip: 表示IP地址的字符串。
-    port: 表示端口号的整数。
-
-    返回:
-    表示结果的字符串（'https_error' 或 'timeout'）。
-    """
-    url = f"http://{ip}:{port}/cdn-cgi/trace"
-    try:
-        # 禁用重定向，并设置超时为 1.5 秒
-        response = requests.get(url, timeout=1.5, allow_redirects=False)
-        if ("400 The plain HTTP request was sent to HTTPS port" in response.text and "cloudflare" in response.text) or "visit_scheme=http" in response.text:
-            return 'https_error'
-        return None
-    except requests.exceptions.Timeout:
-        return 'timeout'
-    except requests.exceptions.RequestException:
-        return None
-
-def scan_ports(file_path: str) -> None:
-    """Read the scan CSV using only the standard library."""
-    with open(file_path, 'r', encoding='gbk', newline='') as csv_file:
-        reader = csv.reader(csv_file)
-        next(reader, None)
-        rows = [(row[0], row[1]) for row in reader if len(row) >= 2]
-
-    with open('06-提取反代了CF的ip及端口.txt', 'w') as file:
-        for start in range(0, len(rows), 100):
-            batch = rows[start:start + 100]
-            with ThreadPoolExecutor() as executor:
-                futures = {
-                    executor.submit(check_port, row[0], row[1]): row
-                    for row in batch
-                }
-                for future in as_completed(futures):
-                    ip_port = futures[future]
-                    result = future.result()
-                    if result == 'https_error':
-                        file.write(f"{ip_port[0]}:{ip_port[1]}\n")
-            time.sleep(0.01)
-
-# 使用示例
-file_path = './05-可视化扫描结果.csv'  # 替换为CSV文件的实际路径
-scan_ports(file_path)
-```
-
----
-
-
-## 4. 对找到的 IP:port 分组测速，寻找适合自己网站线路的反代 IP
-
-&emsp;&emsp;分组测速时使用的是开源的[CloudflareSpeedTest](https://github.com/XIU2/CloudflareSpeedTest)程序，如果是其他系统，请前往下载当前 v2.2.5 的最新版本程序文件并放置在此文件夹内，如果是 Windows 系统，则可以直接使用。
-
-&emsp;&emsp;如果是 Windows 用户，请直接按顺序双击 **03-开始针对性测速.bat** 和 **04-查看测试结果.bat**，即可看到 **08-针对性测速结果完整文件.txt** 和 **09-最终可视化测试结果.csv**。存在有效测速结果时，会在 **最终端口IP结果** 文件夹中生成用户自定义名称的 `.txt` 文件，无表头、无逗号，每行一个 `IP:端口`；没有有效节点时不生成空文件。
-
-&emsp;&emsp;GUI 直接复用第一个页面 **1-5** 的“自定义扫描结果文件名”：输入 `foo` 时生成 `foo.xml` 和 `最终端口IP结果/foo.txt`，无需重复输入；留空时使用默认结果名。点击“打开最终端口IP结果文件夹”可直接打开输出目录。命令行用户可以把自定义文件名作为 `filter.py` 的第一个参数；不传参数时使用 `自定义扫描结果文件名.txt`。
-
-&emsp;&emsp;扫描成功后会自动选择刚生成的 XML；进入第二页时也会自动选中最新扫描结果，无需每次手动选择。缺少 XML、CSV 读取失败或测速程序异常时，界面会显示具体错误并停止后续步骤，不再无提示地停留。
-
-&emsp;&emsp;Windows 高 DPI 下使用原生 Per-Monitor V2 渲染，窗口、字体和表格列宽会同步缩放；2-5 表格自动利用剩余空间，exe 内嵌原程序 Logo。
-
-&emsp;&emsp;GUI 源码保存在 `gui.py`。后台任务通过 `ui_bridge.py` 将界面更新送回主线程，运行期间会禁用开始按钮以防重复启动；`grouped_speedtest.py` 按端口调用 CloudflareST 并直接读取结构化 CSV。Windows 下可运行 `build_gui.bat` 重新构建 GUI。
-
-&emsp;&emsp;如果是 Linux 用户，请打开 **000-执行顺序，Windows系统直接按顺序双击bat文件即可.txt** 这个文件一步一步执行即可。此处只需要执行：
-
-```bash
-# 测速时不能开代理，要测试本机连接的真实速度
-python SpeedTest.py
-
-# 冗余的 txt 转为对人类可视化极其友好的筛选干净的 csv
-python filter.py
-
-# 也可指定最终 IP:端口 结果的文件名（自动添加 .txt）
-python filter.py "我的扫描结果"
-```
-
-&emsp;&emsp;到这里，找自己喜欢的优质线路的反代IP的过程就已经完成了，所有程序已经由 ChatGPT 写好了，只要一步一步执行即可，是不是很简单呀？
-
-&emsp;&emsp; **SpeedTest.py** 使用本地网络进行测速。默认链接失效时可更换自定义链接。程序按端口分组调用 CloudflareST，不再同时启动 50 个进程抢带宽。每组日志写入 08 文件，临时目录在结束后自动清理；需要单独精确测速时，仍可使用 CloudflareST 原生命令行参数。
-
- **【SpeedTest.py】** 
-
-```python
-import os
-
-from app_paths import APP_DIR
-from grouped_speedtest import run_grouped_speedtest
-
-
-def main():
-    os.chdir(str(APP_DIR))
-    results = run_grouped_speedtest(
-        "06-提取反代了CF的ip及端口.txt",
-        "08-针对性测速结果完整文件.txt",
-        "https://speed.cloudflare.com/__down?bytes=10000000",
-        latency_limit=5000,
-        extra_args=("-dn", "20", "-p", "20"),
-    )
-    print(f"测速完成，共得到 {len(results)} 个有效节点。")
-
-
-if __name__ == "__main__":
-    main()
-```
-
-&emsp;&emsp;最后的文件夹情况如下图：
-
-![最后的文件情况](https://ezxxy.github.io/img/03-反代IP/最后的文件情况.jpg) 
-
-&emsp;&emsp;经过上述的操作，相信你在测了几个 IP 段之后，已经找到了自己想要的线路的优选 IP 及其套了 TLS 的 端口号。当前给出的 HK85 是有可用的 IP 及端口的。接下来就可以干很多事情啦，以 **SaaS 回源** 为例，可以参考下面链接的大佬的文章，这样的教程已有很多，我就不自己写了。
-
-【[使用 SaaS 回源，让海内外华人同胞高速访问你的网站服务！](https://dooo.ng/archives/1701171631107)】
-
-&emsp;&emsp;上面的 Python 文件全部出自 **gpt4**，已经完成了想要的功能，而且找得很快。
-
-&emsp;&emsp;找我当前给的 4 个 24 位网络前缀的 IP 全段所有端口的 搬瓦工 HK85 线路的反代 IP 只需要不到 40 分钟，具体时间请大家自行在本地测试。
-
+Windows 构建使用 CPython 3.14 x64，在根目录运行 **build_gui.bat**。构建和发布校验流程见 [Windows 构建与发布](docs/windows-build.md)。

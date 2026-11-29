@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<nmaprun scanner="offline-example">
+  <host>
+    <address addr="192.0.2.10" addrtype="ipv4"/>
+    <ports><port protocol="tcp" portid="443"><state state="open"/></port></ports>
+  </host>
+  <host>
+    <address addr="198.51.100.20" addrtype="ipv4"/>
+    <ports><port protocol="tcp" portid="8443"><state state="open"/></port></ports>
+  </host>
+</nmaprun>

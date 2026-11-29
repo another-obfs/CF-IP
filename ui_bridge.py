@@ -13,16 +13,23 @@ def post_ui(callback, *args, **kwargs):
     return None
 
 
-def drain_ui_queue():
+def drain_ui_queue(report_exception=None):
     """Drain pending callbacks; called by the Tk main thread and tests."""
     while True:
         try:
             callback, args, kwargs = _UI_QUEUE.get_nowait()
         except Empty:
             return
-        callback(*args, **kwargs)
+        try:
+            callback(*args, **kwargs)
+        except Exception as error:
+            if report_exception is None:
+                raise
+            report_exception(type(error), error, error.__traceback__)
 
 
 def poll_ui_queue(root):
-    drain_ui_queue()
-    root.after(25, poll_ui_queue, root)
+    try:
+        drain_ui_queue(root.report_callback_exception)
+    finally:
+        root.after(25, poll_ui_queue, root)

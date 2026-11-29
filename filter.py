@@ -1,69 +1,114 @@
-import re
+import argparse
 import csv
+import ipaddress
+import math
+from pathlib import Path
+import re
 import sys
-import os
 
 from app_paths import APP_DIR
-os.chdir(str(APP_DIR))
+from result_export import RESULT_DIR, atomic_text_output, export_ip_port_results, normalize_result_filename
 
-from result_export import export_ip_port_results, has_positive_speed
+INPUT_FILE = "08-针对性测速结果完整文件.txt"
+OUTPUT_FILE = "09-最终可视化测试结果.csv"
+HEADER = ("IP地址", "已发送", "已接收", "丢包率", "平均延迟", "下载速度 (MB/s)", "端口号")
+_PORT_MARKER = re.compile(r"端口\s*[:：]\s*([^,\s，)）]+)")
+_IP_TOKEN = re.compile(r"(?:[0-9]+(?:\.[0-9A-Za-z]*){3}|[0-9A-Fa-f]*:[0-9A-Fa-f:.%]+)")
 
-# 定义输入和输出文件名
-input_file = "08-针对性测速结果完整文件.txt"
-output_file = "09-最终可视化测试结果.csv"
 
-# 定义CSV文件的表头
-header = ["IP地址", "已发送", "已接收", "丢包率", "平均延迟", "下载速度 (MB/s)", "端口号"]
+def _read_legacy_text(path):
+    try:
+        return path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError:
+        try:
+            return path.read_text(encoding="gbk")
+        except UnicodeDecodeError as error:
+            raise ValueError(f"无法将 {path} 读取为 UTF-8 或 GBK 文本。") from error
 
-# 用于匹配IP地址和端口号的正则表达式
-ip_regex = r"\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}"
-port_regex = r"端口：(\d+),"
 
-# 用于存储提取的数据
-data = []
+def _parse_result_row(values, port):
+    if len(values) != 6:
+        raise ValueError("测速结果必须包含 IP 地址、发送数、接收数、丢包率、延迟和速度这六列。")
+    if port is None:
+        raise ValueError("在此结果前找不到所属端口。")
+    ip = ipaddress.ip_address(values[0])
+    sent, received = map(int, values[1:3])
+    loss, delay, speed = map(float, values[3:])
+    if not (0 <= received <= sent):
+        raise ValueError("发送数或接收数超出有效范围。")
+    if not all(math.isfinite(value) and value >= 0 for value in (loss, delay, speed)) or loss > 1:
+        raise ValueError("丢包率、延迟或速度超出有效范围。")
+    if speed > 0:
+        return [str(ip), *values[1:], port]
+    return None
 
-# 读取results.txt文件
-with open(input_file, "r", encoding="utf-8") as file:
-    lines = file.readlines()
 
-# 清理行末尾的空格
-lines = [line.strip() for line in lines]
-
-# 查找包含IP地址且最后三个数字不是0.00的行
-for i, line in enumerate(lines):
-    ip_match = re.search(ip_regex, line)
-    if ip_match:
-        ip = ip_match.group()
-        values = line.split()
-        if has_positive_speed(values[-1]):
-            # 向上查找端口号
+def parse_legacy_speedtest_results(input_file):
+    """Read rows from existing CloudflareST text logs, with file and line errors."""
+    path = Path(input_file)
+    data = []
+    port = None
+    saw_port = False
+    report = _read_legacy_text(path)
+    for line_number, line in enumerate(report.splitlines(), 1):
+        line = line.strip()
+        if not line:
+            continue
+        if line.startswith("# XIU2/CloudflareSpeedTest"):
             port = None
-            for j in range(i - 1, -1, -1):  # 从当前行向上搜索
-                port_match = re.search(port_regex, lines[j])
-                if port_match:
-                    port = port_match.group(1)
-                    break
+            continue
+        marker = _PORT_MARKER.search(line)
+        try:
+            if marker:
+                value = marker[1]
+                if not re.fullmatch(r"[0-9]{1,5}", value) or not 1 <= int(value) <= 65535:
+                    raise ValueError(f"无效端口：{value!r}")
+                port = str(int(value))
+                saw_port = True
+                continue
+            values = line.split()
+            if _IP_TOKEN.fullmatch(values[0]):
+                row = _parse_result_row(values, port)
+                if row is not None:
+                    data.append(row)
+        except ValueError as error:
+            raise ValueError(f"{path} 第 {line_number} 行：{error}") from error
 
-            # 如果找到端口号，提取需要的数据
-            if port:
-                data.append([ip] + values[1:] + [port])
-            else:
-                print(f"警告：未找到IP地址 {ip} 的端口号。")
+    if report.strip() and not saw_port:
+        raise ValueError(f"{path} 中没有可识别的 CloudflareST 端口记录。")
+    return data
 
-# 写入CSV文件
-with open(output_file, "w", encoding="GBK", newline="") as file:
-    writer = csv.writer(file)
-    writer.writerow(header)
-    writer.writerows(data)
 
-# 自定义文件名作为可选的第一个命令行参数；省略时使用默认名称
-custom_filename = sys.argv[1] if len(sys.argv) > 1 else ""
-try:
-    ip_port_output_path = export_ip_port_results(data, custom_filename)
-except ValueError as e:
-    raise SystemExit(str(e))
+def write_speedtest_csv(output_file, data, *, header=HEADER):
+    with atomic_text_output(output_file, encoding="gbk", newline="") as file:
+        writer = csv.writer(file)
+        writer.writerow(header)
+        writer.writerows(data)
 
-if ip_port_output_path is not None:
-    print(f"提取完成！已生成 {output_file} 和 {ip_port_output_path}")
-else:
-    print(f"提取完成！已生成 {output_file}；未找到有效节点，未生成 IP:端口 结果文件。")
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="从已有的测速日志导出 CSV 和 IP:端口结果。")
+    parser.add_argument("filename", nargs="?", default="", metavar="结果文件名")
+    args = parser.parse_args(argv)
+    csv_path = APP_DIR / OUTPUT_FILE
+    result_dir = APP_DIR / RESULT_DIR
+    try:
+        result_path = result_dir / normalize_result_filename(args.filename)
+        data = parse_legacy_speedtest_results(APP_DIR / INPUT_FILE)
+        exported_path = export_ip_port_results(data, args.filename, result_dir)
+        write_speedtest_csv(csv_path, data)
+    except (OSError, ValueError) as error:
+        print(f"导出失败：{error}", file=sys.stderr)
+        return 1
+
+    if exported_path is not None:
+        print(f"已导出 {len(data)} 条结果到 {csv_path} 和 {exported_path}。")
+    else:
+        print(f"本次未找到有效节点。{csv_path} 仅包含表头，未生成 IP:端口结果。")
+        if result_path.is_file():
+            print(f"已保留以前的结果文件 {result_path}，其内容不属于本次运行。")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

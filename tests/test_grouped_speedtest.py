@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from authorized_targets import read_scope
 from grouped_speedtest import group_ip_ports, read_cloudflarest_csv, run_grouped_speedtest
 from speedtest_process import build_cloudflarest_group_command
 
@@ -36,11 +37,13 @@ class GroupedSpeedtestTests(unittest.TestCase):
         self.assertEqual(command[command.index("-url") + 1], "https://example.com/?a=1&b=2")
 
         def fake_run(ip_file, port, url, csv_file, log_file, **kwargs):
+            Path(log_file).write_bytes(f"端口 {port} 测试".encode("gbk"))
+            if port == "443":
+                return 0
             with Path(csv_file).open("w", encoding="utf-8", newline="") as file:
                 writer = csv.writer(file)
                 writer.writerow(["IP 地址", "已发送", "已接收", "丢包率", "平均延迟", "下载速度 (MB/s)"])
                 writer.writerow([f"192.0.2.{int(port) % 100}", 4, 4, "0.00", "20.00", "10.00"])
-            Path(log_file).write_bytes(f"端口 {port} 测试".encode("gbk"))
             return 0
 
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -48,9 +51,13 @@ class GroupedSpeedtestTests(unittest.TestCase):
             output_file = Path(temp_dir) / "output.txt"
             input_file.write_text("192.0.2.1:443\n192.0.2.2:8443\n", encoding="utf-8")
             with patch("grouped_speedtest.run_cloudflarest_group", side_effect=fake_run):
-                results = run_grouped_speedtest(input_file, output_file, "https://example.com", progress=lambda text: None)
-            self.assertEqual(len(results), 2)
-            self.assertEqual([row[-1] for row in results], ["443", "8443"])
+                scope = read_scope(["192.0.2.0/24"])
+                results = run_grouped_speedtest(
+                    input_file, output_file, "https://example.com",
+                    authorized_scope=scope, progress=lambda text: None,
+                )
+            self.assertEqual(len(results), 1)
+            self.assertEqual([row[-1] for row in results], ["8443"])
             self.assertIn("端口 443 测试", output_file.read_text(encoding="utf-8"))
 
 
