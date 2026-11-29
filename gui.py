@@ -3,6 +3,7 @@ from app_paths import APP_DIR, resource_path
 import os
 os.chdir(str(APP_DIR))
 import tkinter as tk
+import tkinter.font as tkfont
 from tkinter import ttk
 import tkinter.scrolledtext as scrtext
 from tkinter import Listbox, messagebox, END, Scrollbar, PhotoImage
@@ -17,7 +18,7 @@ from result_export import RESULT_DIR, export_ip_port_results, has_positive_speed
 from speedtest_process import stop_all_speedtests
 from grouped_speedtest import run_grouped_speedtest
 from ui_bridge import post_ui, poll_ui_queue
-from scan_validation import is_windows_admin, validate_port_ranges, validate_rate
+from scan_validation import validate_port_ranges, validate_rate
 from result_export import normalize_result_filename
 
 _DIRECT_SESSIONS = threading.local()
@@ -374,9 +375,6 @@ def preflight_masscan():
     if not os.path.isfile(resource_path("masscan.exe")):
         display("未找到 masscan.exe，请将其放在程序目录中。")
         return False
-    if not is_windows_admin():
-        display("Masscan 需要管理员权限。请右键程序，选择“以管理员身份运行”。")
-        return False
     try:
         result = subprocess.run(
             [str(resource_path("masscan.exe")), "--iflist"],
@@ -491,6 +489,21 @@ def cleanRanges():
     display("IP段已清空")
 
 
+def cleanRangesAndPaste():
+    try:
+        clipboard_text = root.clipboard_get()
+    except tk.TclError:
+        messagebox.showinfo("清空IP段并粘贴", "剪贴板中没有可粘贴的文本，原IP段已保留。")
+        return
+    if not clipboard_text.strip():
+        messagebox.showinfo("清空IP段并粘贴", "剪贴板中没有可粘贴的文本，原IP段已保留。")
+        return
+    txt.delete("0.0", END)
+    txt.insert("1.0", clipboard_text.strip())
+    txt.focus_set()
+    display("IP段已清空，并已粘贴剪贴板内容")
+
+
 def openExplorer():
     current_file = os.path.realpath(__file__)
     folder = os.path.dirname(current_file)
@@ -524,7 +537,7 @@ def init_ip_text_box(txt):
 
 
 def init_port_entry(entry):
-    default_ports = load_text_from_file("port_ranges.txt", "22,80,443,8080,13000-14000,18080-18100")
+    default_ports = load_text_from_file("port_ranges.txt", "443,8443,2083,2053,2087,2096")
     entry.set(default_ports)
 
 
@@ -552,32 +565,34 @@ def update_xml_file_list(select_latest=False, selected_file=None):
 
 
 def load_links():
+    legacy_links = {
+        "https://cloudflare.cdn.openbsd.org/pub/OpenBSD/7.3/src.tar.gz",
+        "https://speed.cloudflare.com/__down?bytes=1000",
+        "https://speed.cloudflare.com/__down?bytes=1000000",
+        "https://speed.cloudflare.com/__down?bytes=10000000",
+        "https://speed.cloudflare.com/__down?bytes=100000000",
+    }
     try:
-        with open("links.txt", "r") as file:
+        with open("links.txt", "r", encoding="utf-8") as file:
             lines = file.readlines()
-            if not lines:
-                return (
-                 [
-                  default_link], 0)
-            links = [line.strip() for line in lines if line.strip() if not line.strip().startswith("index:")]
-            last_index_line = next((line.strip() for line in lines if line.strip().startswith("index:")), "index:0")
-            last_index = int(last_index_line.split(":")[1])
-            return ([default_link] + [link for link in links if link != default_link], last_index)
-    except FileNotFoundError:
-        with open("links.txt", "w") as file:
-            file.write(default_link + "\n")
-        return (
-         [
-          default_link], 0)
+        last_index_line = next((line.strip() for line in lines if line.strip().startswith("index:")), "index:0")
+        last_index = int(last_index_line.split(":")[1])
+        custom_links = [
+            line.strip() for line in lines
+            if line.strip() and not line.strip().startswith("index:")
+            and line.strip() not in legacy_links and line.strip() != default_link
+        ]
+        return [default_link] + custom_links, last_index
+    except (FileNotFoundError, ValueError):
+        return [default_link], 0
 
 
 def save_links():
-    with open("links.txt", "w") as file:
+    with open("links.txt", "w", encoding="utf-8") as file:
         file.write(default_link + "\n")
         for link in link_combobox["values"]:
             if link not in ["<自定义链接>", default_link]:
                 file.write(link + "\n")
-
         file.write(f"index:{link_combobox.current()}\n")
 
 
@@ -593,35 +608,35 @@ def link_selected(event):
 
 
 def update_or_add_link(*args):
-    current_link = link_combobox.get()
+    current_link = link_combobox.get().strip()
     values = list(link_combobox["values"])
     if current_link == default_link or current_link == "<自定义链接>":
+        link_combobox.config(state="readonly")
+        return
+    if not current_link.startswith(("http://", "https://")):
+        messagebox.showwarning("测速链接", "请输入以 http:// 或 https:// 开头的有效链接。")
         return
     if current_link in values:
-        existing_index = values.index(current_link)
-        values[existing_index] = current_link
+        link_combobox.current(values.index(current_link))
     else:
         custom_link_index = values.index("<自定义链接>")
         values.insert(custom_link_index, current_link)
-    link_combobox["values"] = values
-    link_combobox.set(current_link)
+        link_combobox["values"] = values
+        link_combobox.set(current_link)
     save_links()
     link_combobox.config(state="readonly")
 
 
 def delete_link(event):
     selected = link_combobox.get()
-    if selected:
-        if selected != "<自定义链接>":
-            if selected != default_link:
-                values = list(link_combobox["values"])
-                current_index = values.index(selected)
-                values.remove(selected)
-                link_combobox["values"] = values
-                next_index = min(current_index, len(values) - 2)
-                link_combobox.current(next_index)
-                save_links()
-
+    if selected and selected not in ["<自定义链接>", default_link]:
+        values = list(link_combobox["values"])
+        current_index = values.index(selected)
+        values.remove(selected)
+        link_combobox["values"] = values
+        next_index = min(current_index, len(values) - 2)
+        link_combobox.current(next_index)
+        save_links()
 
 def display2(str):
     """ 更新 txt2_output 的内容 """
@@ -947,8 +962,8 @@ icon = PhotoImage(file=str(resource_path("logo.png")))
 root.iconphoto(True, icon)
 ww = root.winfo_screenwidth()
 wh = root.winfo_screenheight()
-root.title("Masscan + Python 寻找你喜欢的 CloudFlare 反代IP_v3.8.0")
-window_width = int(544 * DPI_SCALE)
+root.title("Masscan + Python 寻找你喜欢的 CloudFlare 反代IP_v3.8.1")
+window_width = int(660 * DPI_SCALE)
 window_height = int(770 * DPI_SCALE)
 root.geometry("%dx%d+%d+%d" % (window_width, window_height, int((ww - window_width) / 2), int((wh - window_height) / 2) - 35))
 notebook = ttk.Notebook(root)
@@ -1004,6 +1019,8 @@ stop_scan_btn = tk.Button(masscanframe, text="停止扫描", command=stop_massca
 stop_scan_btn.pack(expand=True, fill="x")
 clrngsbtn = tk.Button(masscanframe, text="清空IP段", command=cleanRanges)
 clrngsbtn.pack(expand=True, fill="x")
+paste_ranges_btn = tk.Button(masscanframe, text="清空IP段并粘贴", command=cleanRangesAndPaste)
+paste_ranges_btn.pack(expand=True, fill="x")
 clearbtn = tk.Button(masscanframe, text="全部清空", command=cleanGui)
 clearbtn.pack(expand=True, fill="x")
 openexplorer = tk.Button(masscanframe, text="打开输出文件夹", command=openExplorer)
@@ -1024,7 +1041,7 @@ xml_file_label.pack(fill="x")
 xml_file_option_menu = (tk.OptionMenu)(pythonframe, selected_xml_file, *xml_files)
 xml_file_option_menu.pack()
 xml_file_option_menu.bind("<Button-1>", lambda e: update_xml_file_list())
-start_label = tk.Label(pythonframe, text="2-2：切换测速链接（默认的不能用时，再切换到自定义添加的链接，鼠标右击已选好链接可删除）：", anchor="w")
+start_label = tk.Label(pythonframe, text="2-2：测速链接（默认 10 MB；可添加自定义链接，右击自定义链接可删除）：", anchor="w")
 start_label.pack(fill="x")
 speedtest_frame = tk.Frame(pythonframe)
 speedtest_frame.pack(fill="both", expand=True)
@@ -1032,12 +1049,12 @@ default_link = "https://speed.cloudflare.com/__down?bytes=10000000"
 links, last_index = load_links()
 selected_link = tk.StringVar()
 link_combobox = ttk.Combobox(speedtest_frame, textvariable=selected_link, width=63)
-link_combobox["values"] = (*links, *('<自定义链接>', ))
+link_combobox["values"] = (*links, "<自定义链接>")
 link_combobox.grid(column=0, row=0, padx=15, pady=2, sticky="ew")
 last_index = min(last_index, len(link_combobox["values"]) - 1)
-link_combobox.bind("<<ComboboxSelected>>", link_selected)
 link_combobox.current(last_index)
 link_combobox.config(state="readonly")
+link_combobox.bind("<<ComboboxSelected>>", link_selected)
 link_combobox.bind("<Return>", update_or_add_link)
 link_combobox.bind("<Button-3>", delete_link)
 add_link_button = tk.Button(speedtest_frame, text="保存", command=update_or_add_link)
@@ -1069,20 +1086,25 @@ start_label.pack(fill="x")
 tree_frame = tk.Frame(pythonframe)
 tree_frame.pack(fill="both", expand=True)
 style = ttk.Style()
-style.configure("Treeview", font=('consolas', 9))
+style.configure("Treeview", font=("Consolas", 10), rowheight=max(24, int(24 * DPI_SCALE)))
 style.configure("Treeview.Heading", font=('consolas', 10))
 columns = ('IP地址', '已发送', '已接收', '丢包率', '平均延迟(ms)', '下载速度(MB/s)', '端口号')
 treeview = ttk.Treeview(tree_frame, columns=columns, show="headings", height=7)
-column_widths = [
- 120, 50, 50, 50, 90, 105, 55]
+column_widths = [130, 65, 65, 65, 110, 145, 75]
+header_font = tkfont.Font(root=root, font=("Consolas", 10))
 for col, col_width in zip(columns, column_widths):
     treeview.heading(col, text=col, anchor="w")
-    treeview.column(col, width=int(col_width * DPI_SCALE))
+    header_width = header_font.measure(col) + int(24 * DPI_SCALE)
+    treeview.column(col, width=max(int(col_width * DPI_SCALE), header_width), stretch=False)
 
-scrollbar3 = ttk.Scrollbar(tree_frame, orient="vertical", command=(treeview.yview))
-treeview.configure(yscrollcommand=(scrollbar3.set))
-treeview.pack(side=(tk.LEFT), fill=(tk.BOTH), expand=True)
-scrollbar3.pack(side=(tk.RIGHT), fill=(tk.Y))
+tree_frame.rowconfigure(0, weight=1)
+tree_frame.columnconfigure(0, weight=1)
+scrollbar3 = ttk.Scrollbar(tree_frame, orient="vertical", command=treeview.yview)
+scrollbar4 = ttk.Scrollbar(tree_frame, orient="horizontal", command=treeview.xview)
+treeview.configure(yscrollcommand=scrollbar3.set, xscrollcommand=scrollbar4.set)
+treeview.grid(row=0, column=0, sticky="nsew")
+scrollbar3.grid(row=0, column=1, sticky="ns")
+scrollbar4.grid(row=1, column=0, sticky="ew")
 treeview.bind("<<TreeviewSelect>>", on_treeview_select)
 treeview.bind("<ButtonRelease-1>", sort_data)
 open_output_folder_button = tk.Button(pythonframe, text="打开输出文件夹", command=openExplorer)
@@ -1095,7 +1117,7 @@ copyright_link = tk.Label(pythonframe, text="© EzXxY", fg="blue", cursor="hand2
 copyright_link.pack()
 copyright_link.bind("<Button-1>", lambda e: open_link())
 notebook.bind("<<NotebookTabChanged>>", on_tab_changed)
-root.resizable(False, False)
+root.resizable(True, True)
 root.protocol("WM_DELETE_WINDOW", on_closing)
 
 root.after(25, poll_ui_queue, root)

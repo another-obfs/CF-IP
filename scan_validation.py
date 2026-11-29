@@ -1,4 +1,3 @@
-import ctypes
 import re
 
 _PORT_RE = re.compile(r"^(\d+)(?:-(\d+))?$")
@@ -26,10 +25,3 @@ def validate_rate(value):
     if rate <= 0:
         raise ValueError("扫描速率必须是正整数。")
     return rate
-
-
-def is_windows_admin():
-    try:
-        return bool(ctypes.windll.shell32.IsUserAnAdmin())
-    except (AttributeError, OSError):
-        return False

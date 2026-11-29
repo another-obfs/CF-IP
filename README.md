@@ -28,7 +28,7 @@ apt install masscan
 masscan 149.62.46.0/24 149.62.47.0/24 157.119.100.0/24 157.119.101.0/24 -p0-65535 -oX scan_HK85_2023-12-16.xml --rate 10000
 ```
 
-&emsp;&emsp;稍等几分钟就找完并保存到当前路径下了，可以看到，masscan 支持多个 CIDR 形式的 IP 段扫描，上面的命令扫描的是 4 个 24 位网络前缀的 IP 全段，如果不知道 CIDR 的表示方法，请查看[这里的 CIDR 网络地址计算器](https://www.sioe.cn/xinqing/CIDR.php)。命令中 **-p** 紧跟着的是要扫描的端口范围，可以是这样的大范围，也可以是 **-p80,443,2052** 这样的小范围。 **-oX** 代表输出的是一个xml文件。 **--rate** 表示每秒扫描包数，GUI 默认使用较稳妥的 **10000 pps**，高性能网络可再自行调高，避免家用路由器丢包或过载。
+&emsp;&emsp;稍等几分钟就找完并保存到当前路径下了，可以看到，masscan 支持多个 CIDR 形式的 IP 段扫描，上面的命令扫描的是 4 个 24 位网络前缀的 IP 全段，如果不知道 CIDR 的表示方法，请查看[这里的 CIDR 网络地址计算器](https://www.sioe.cn/xinqing/CIDR.php)。命令中 **-p** 紧跟着的是要扫描的端口范围，可以是这样的大范围，也可以是 **-p80,443,2052** 这样的小范围。 **-oX** 代表输出的是一个xml文件。 **--rate** 表示每秒扫描包数，GUI 默认端口为 **443、8443、2083、2053、2087、2096**，默认使用较稳妥的 **10000 pps**，高性能网络可再自行调高，避免家用路由器丢包或过载。
 
 ---
 
@@ -147,6 +147,8 @@ scan_ports(file_path)
 
 &emsp;&emsp;Windows 高 DPI 下使用原生 Per-Monitor V2 渲染，窗口、字体和表格列宽会同步缩放；2-5 表格自动利用剩余空间，exe 内嵌原程序 Logo。
 
+&emsp;&emsp;1-1 新增“清空IP段并粘贴”按钮，可直接用剪贴板文本替换当前 IP 段；剪贴板为空时会保留原内容。窗口支持调整大小，2-5 结果表格支持横向滚动。
+
 &emsp;&emsp;Windows 构建链使用 **Python 3.12.10 + PyInstaller 6.22.3**，GUI、Masscan 和 CloudflareST 均为 x64。`.github/workflows/windows-build.yml` 可自动运行测试、构建并生成 RAR。运行 Masscan 前请从 [Npcap 官方页面](https://npcap.com/#download) 安装 Npcap（建议启用 WinPcap 兼容模式），发布包不再附带已停更的 WinPcap 4.1.3 安装器。
 
 &emsp;&emsp;GUI 源码保存在 `gui.py`。后台任务通过 `ui_bridge.py` 将界面更新送回主线程，运行期间会禁用开始按钮以防重复启动；`grouped_speedtest.py` 按端口调用 CloudflareST 并直接读取结构化 CSV。Windows 下可运行 `build_gui.bat` 重新构建 GUI。
@@ -166,7 +168,7 @@ python filter.py "我的扫描结果"
 
 &emsp;&emsp;到这里，找自己喜欢的优质线路的反代IP的过程就已经完成了，所有程序已经由 ChatGPT 写好了，只要一步一步执行即可，是不是很简单呀？
 
-&emsp;&emsp; **SpeedTest.py** 使用本地网络进行测速。默认链接失效时可更换自定义链接。程序按端口分组调用 CloudflareST，不再同时启动 50 个进程抢带宽。每组日志写入 08 文件，临时目录在结束后自动清理；需要单独精确测速时，仍可使用 CloudflareST 原生命令行参数。
+&emsp;&emsp; **SpeedTest.py** 使用本地网络进行测速。默认使用 Cloudflare 10 MB 测速链接，也可添加自定义链接。程序按端口分组调用 CloudflareST，不再同时启动 50 个进程抢带宽。每组日志写入 08 文件，临时目录在结束后自动清理；需要单独精确测速时，仍可使用 CloudflareST 原生命令行参数。
 
  **【SpeedTest.py】** 
 
