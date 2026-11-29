@@ -84,11 +84,13 @@ def main(argv=None):
         run_python(build_python, "-m", "unittest", "discover", "-s", "tests", "-v")
 
         stage = scratch / "stage"
+        # PyInstaller resolves inputs in the generated spec relative to its directory.
         run_python(
             build_python, "-m", "PyInstaller", "--onedir", "--windowed", "--noupx",
-            "--contents-directory", ".", "--icon", "logo.ico", "--manifest", "dpi.manifest",
-            "--add-data", "logo.png:.", "--name", APP_NAME, "--distpath", str(stage),
-            "--workpath", str(scratch / "work"), "--specpath", str(scratch), "gui.py",
+            "--contents-directory", ".", "--icon", str(ROOT / "logo.ico"),
+            "--manifest", str(ROOT / "dpi.manifest"),
+            "--add-data", f"{ROOT / 'logo.png'}:.", "--name", APP_NAME, "--distpath", str(stage),
+            "--workpath", str(scratch / "work"), "--specpath", str(scratch), str(ROOT / "gui.py"),
         )
         shutil.copyfile(ROOT / "docs" / "windows-build.md", stage / APP_NAME / "WINDOWS-BUILD.md")
         shutil.copyfile(ROOT / "examples" / "offline-scan.xml", stage / APP_NAME / "offline-scan.xml")
