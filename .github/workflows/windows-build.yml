@@ -29,7 +29,8 @@ jobs:
         run: python -m PyInstaller --noconfirm --clean --onedir --windowed --icon logo.ico --manifest dpi.manifest --add-data "logo.png;." --add-data "CloudflareST.exe;." --add-data "masscan.exe;." --name "Masscan + Python 寻找你喜欢的 CloudFlare 反代IP" gui.py
 
       - name: Test Masscan
-        run: .\dist\Masscan + Python 寻找你喜欢的 CloudFlare 反代IP\_internal\masscan.exe --selftest
+        run: |
+          & ".\dist\Masscan + Python 寻找你喜欢的 CloudFlare 反代IP\_internal\masscan.exe" --selftest
 
       - name: Install WinRAR
         run: choco install winrar -y --no-progress
