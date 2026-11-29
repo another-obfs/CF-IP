@@ -1,3 +1,4 @@
+from dpi import DPI_SCALE
 import tkinter as tk
 from tkinter import ttk
 import tkinter.scrolledtext as scrtext
@@ -347,10 +348,9 @@ def run_masscan_and_update_output(ranges_str, massp, massrt, ranges_str_):
     if exit_code == 0:
         display("扫描成功结束 ~ ^_^ ~")
         display(" ")
-        if massnametext.get() != "":
-            display(massnametext.get() + ".xml" + " 文件已生成~")
-        else:
-            display(ranges_str_ + ".xml" + " 文件已生成~")
+        generated_xml = (massnametext.get() or ranges_str_) + ".xml"
+        display(generated_xml + " 文件已生成~")
+        root.after(0, lambda: update_xml_file_list(select_latest=True, selected_file=generated_xml))
     else:
         display(f"扫描被手动停止！退出码：{exit_code}")
         display(" ")
@@ -472,16 +472,20 @@ def list_xml_files(path):
     return xml_files
 
 
-def update_xml_file_list():
-    """ 更新 XML 文件列表 """
+def update_xml_file_list(select_latest=False, selected_file=None):
+    """更新 XML 列表，并在扫描完成或进入第二页时选择最新结果。"""
     new_xml_files = list_xml_files(".")
     if not new_xml_files:
-        new_xml_files = [
-         "没有找到 XML 文件"]
+        new_xml_files = ["没有找到 XML 文件"]
     menu = xml_file_option_menu["menu"]
     menu.delete(0, "end")
     for file in new_xml_files:
-        menu.add_command(label=file, command=(lambda value=file: selected_xml_file.set(value)))
+        menu.add_command(label=file, command=lambda value=file: selected_xml_file.set(value))
+
+    if selected_file in new_xml_files:
+        selected_xml_file.set(selected_file)
+    elif select_latest or selected_xml_file.get() not in new_xml_files:
+        selected_xml_file.set(new_xml_files[0])
 
 
 def load_links():
@@ -812,13 +816,30 @@ def sort_data(event):
     display2(" ")
 
 
+def expand_result_table():
+    global result_table_resize_passes
+    if result_table_resize_passes >= 3:
+        return
+    root.update_idletasks()
+    remaining_height = frame2.winfo_height() - pythonframe.winfo_reqheight()
+    current_rows = int(treeview.cget("height"))
+    row_height = treeview.winfo_height() / current_rows
+    if remaining_height < row_height / 2:
+        return
+    extra_rows = max(1, int((remaining_height + row_height - 1) // row_height))
+    treeview.configure(height=current_rows + extra_rows)
+    result_table_resize_passes += 1
+    root.after_idle(expand_result_table)
+
+
 def on_tab_changed(event):
     selected_tab = notebook.index(notebook.select())
     if selected_tab == 0:
         txt_output.focus_set()
-    else:
-        if selected_tab == 1:
-            txt2_output.focus_set()
+    elif selected_tab == 1:
+        txt2_output.focus_set()
+        update_xml_file_list(select_latest=True)
+        root.after_idle(expand_result_table)
 
 
 def on_closing():
@@ -833,13 +854,18 @@ def on_closing():
 global_masscan_process = None
 stop_event = threading.Event()
 sort_id = 0
+result_table_resize_passes = 0
 root = tk.Tk()
+if DPI_SCALE != 1.0:
+    root.tk.call("tk", "scaling", DPI_SCALE * 96.0 / 72.0)
 icon = PhotoImage(file="./logo.png")
 root.iconphoto(True, icon)
 ww = root.winfo_screenwidth()
 wh = root.winfo_screenheight()
-root.title("Masscan + Python 寻找你喜欢的 CloudFlare 反代IP_v3.7")
-root.geometry("%dx%d+%d+%d" % (544, 770, int((ww - 544) / 2), int((wh - 770) / 2) - 35))
+root.title("Masscan + Python 寻找你喜欢的 CloudFlare 反代IP_v3.7.1")
+window_width = int(544 * DPI_SCALE)
+window_height = int(770 * DPI_SCALE)
+root.geometry("%dx%d+%d+%d" % (window_width, window_height, int((ww - window_width) / 2), int((wh - window_height) / 2) - 35))
 notebook = ttk.Notebook(root)
 notebook.pack(expand=True, fill="both")
 frame1 = ttk.Frame(notebook)
@@ -849,7 +875,7 @@ notebook.add(frame2, text="2. Python 寻找 CloudFlare 反代 IP:端口 并测�
 masscanframe = ttk.Frame(frame1)
 masscanframe.pack(side=(tk.BOTTOM), fill="x")
 pythonframe = ttk.Frame(frame2)
-pythonframe.pack(side=(tk.BOTTOM), fill="x")
+pythonframe.pack(side=(tk.TOP), fill="x")
 label_ip = tk.Label(frame1, text="1-1：输入单个IP地址或CIDR格式IP地址，每行一个：", anchor="w")
 label_ip.pack(fill="x")
 txt = scrtext.ScrolledText(frame1, width=40, height=7, undo=True)
@@ -966,7 +992,7 @@ column_widths = [
  120, 50, 50, 50, 90, 105, 55]
 for col, col_width in zip(columns, column_widths):
     treeview.heading(col, text=col, anchor="w")
-    treeview.column(col, width=col_width)
+    treeview.column(col, width=int(col_width * DPI_SCALE))
 
 scrollbar3 = ttk.Scrollbar(tree_frame, orient="vertical", command=(treeview.yview))
 treeview.configure(yscrollcommand=(scrollbar3.set))
@@ -986,5 +1012,6 @@ copyright_link.bind("<Button-1>", lambda e: open_link())
 notebook.bind("<<NotebookTabChanged>>", on_tab_changed)
 root.resizable(False, False)
 root.protocol("WM_DELETE_WINDOW", lambda: [save_links(), on_closing()])
+
 root.mainloop()
 # global sort_id ## Warning: Unused global
