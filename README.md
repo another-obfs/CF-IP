@@ -147,6 +147,8 @@ scan_ports(file_path)
 
 &emsp;&emsp;Windows 高 DPI 下使用原生 Per-Monitor V2 渲染，窗口、字体和表格列宽会同步缩放；2-5 表格自动利用剩余空间，exe 内嵌原程序 Logo。
 
+&emsp;&emsp;Windows 构建链使用 **Python 3.12.10 + PyInstaller 6.22.3**，GUI、Masscan 和 CloudflareST 均为 x64。`.github/workflows/windows-build.yml` 可自动运行测试、构建并生成 RAR。运行 Masscan 前请从 [Npcap 官方页面](https://npcap.com/#download) 安装 Npcap（建议启用 WinPcap 兼容模式），发布包不再附带已停更的 WinPcap 4.1.3 安装器。
+
 &emsp;&emsp;GUI 源码保存在 `gui.py`。后台任务通过 `ui_bridge.py` 将界面更新送回主线程，运行期间会禁用开始按钮以防重复启动；`grouped_speedtest.py` 按端口调用 CloudflareST 并直接读取结构化 CSV。Windows 下可运行 `build_gui.bat` 重新构建 GUI。
 
 &emsp;&emsp;如果是 Linux 用户，请打开 **000-执行顺序，Windows系统直接按顺序双击bat文件即可.txt** 这个文件一步一步执行即可。此处只需要执行：
