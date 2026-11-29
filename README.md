@@ -47,7 +47,7 @@ masscan 149.62.46.0/24 149.62.47.0/24 157.119.100.0/24 157.119.101.0/24 -p0-6553
 
 &emsp;&emsp;点击链接下载我的 Python 代码和适用于 Windows 的一步一步的 .bat 批处理文件压缩包，[下载链接](https://urls.ezxxy.work/CF)。刚刚开源到了 [GitHub](https://github.com/EzXxY/CF-IP)，你也可以来给我按一个 Star⭐  呦！
 
-&emsp;&emsp;将上一步提取出的 **scan_HK85_2023-12-16.xml** 文件放到下载并解压好的 **CF-IP-1.0.zip** 文件目录下。除了 Python 安装好自带的标准库之外，只需要安装 **requests和pandas** 这两个库即可执行以下内容的全部 Python 程序。可以在当前路径下的命令行窗口中执行以下语句进行安装。
+&emsp;&emsp;将上一步提取出的 **scan_HK85_2023-12-16.xml** 文件放到下载并解压好的 **CF-IP-1.0.zip** 文件目录下。除了 Python 安装好自带的标准库之外，只需要安装 **requests** 这个第三方库即可执行以下内容的全部 Python 程序。可以在当前路径下的命令行窗口中执行以下语句进行安装。
 
 ```bash
 pip install -r requirements.txt
@@ -77,8 +77,8 @@ python txt_2_csv.py ./06-提取反代了CF的ip及端口.txt ./07-提取反代�
  **【request.py】** 
 
 ```python
+import csv
 import requests
-import pandas as pd
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -106,32 +106,30 @@ def check_port(ip: str, port: int) -> str:
         return None
 
 def scan_ports(file_path: str) -> None:
-    """
-    从CSV文件中逐批读取IP和端口进行扫描，并将特定结果记录到文件中。
+    """Read the scan CSV using only the standard library."""
+    with open(file_path, 'r', encoding='gbk', newline='') as csv_file:
+        reader = csv.reader(csv_file)
+        next(reader, None)
+        rows = [(row[0], row[1]) for row in reader if len(row) >= 2]
 
-    参数:
-    file_path: CSV文件的路径。
-    """
-    df = pd.read_csv(file_path, encoding='ISO-8859-1')
     with open('06-提取反代了CF的ip及端口.txt', 'w') as file:
-        for start in range(0, len(df), 100):
-            batch = df[start:start + 100]
+        for start in range(0, len(rows), 100):
+            batch = rows[start:start + 100]
             with ThreadPoolExecutor() as executor:
                 futures = {
-                    executor.submit(check_port, row[0], row[1]): (row[0], row[1])
-                    for row in batch.itertuples(index=False)
+                    executor.submit(check_port, row[0], row[1]): row
+                    for row in batch
                 }
                 for future in as_completed(futures):
                     ip_port = futures[future]
                     result = future.result()
                     if result == 'https_error':
                         file.write(f"{ip_port[0]}:{ip_port[1]}\n")
-            time.sleep(0.01)  # 间隔 10 毫秒，防止 CPU 被干爆
+            time.sleep(0.01)
 
 # 使用示例
 file_path = './05-可视化扫描结果.csv'  # 替换为CSV文件的实际路径
 scan_ports(file_path)
-
 ```
 
 ---
@@ -171,37 +169,39 @@ python filter.py "我的扫描结果"
  **【SpeedTest.py】** 
 
 ```python
-import subprocess
 import threading
-from queue import Queue
+from queue import Queue, Empty
 import os
 import tempfile
+import shutil
+
+from text_io import read_text_with_fallback
+from speedtest_process import run_cloudflarest
+from app_paths import APP_DIR
 
 def run_command(ip_port: str, output_file: str) -> None:
-    ip, port = ip_port.split(':')
-    
-    # 【！！！如果哪天下面这个测速链接不能用了，请换成自己的测速链接！！！】
-    command = f"CloudflareST.exe -ip {ip} -tp {port} -url https://speed.cloudflare.com/__down?bytes=10000000 -o "" -tl 5000 -dn 20 -p 20"
-    
-    with open(output_file, "w") as file:
-        process = subprocess.Popen(command, shell=True, stdout=file, stderr=subprocess.STDOUT,
-                                   creationflags=subprocess.CREATE_NO_WINDOW)
-
-        try:
-            process.wait(timeout=20)  # 并行测速 50 个确定反代了 CloudFlare 的【ip:port】时，总的超时时间，单位（秒）
-        except subprocess.TimeoutExpired:
-            pass
-
-        process.send_signal(subprocess.signal.CTRL_C_EVENT)
+    run_cloudflarest(
+        ip_port,
+        output_file,
+        "https://speed.cloudflare.com/__down?bytes=10000000",
+        latency_limit=5000,
+        extra_args=("-dn", "20", "-p", "20"),
+    )
 
 def worker(queue: Queue, output_dir: str) -> None:
-    while not queue.empty():
-        ip_port = queue.get()
-        temp_file = os.path.join(output_dir, f"output_{ip_port.replace(':', '_')}.txt")
-        run_command(ip_port, temp_file)
-        queue.task_done()
+    while True:
+        try:
+            ip_port = queue.get_nowait()
+        except Empty:
+            return
+        try:
+            temp_file = os.path.join(output_dir, f"output_{ip_port.replace(':', '_')}.txt")
+            run_command(ip_port, temp_file)
+        finally:
+            queue.task_done()
 
 def main() -> None:
+    os.chdir(str(APP_DIR))
     input_file = '06-提取反代了CF的ip及端口.txt'
     output_file = '08-针对性测速结果完整文件.txt'
     max_threads = 50  # 并行测速的数量
@@ -213,7 +213,9 @@ def main() -> None:
 
     with open(input_file, 'r') as file:
         for line in file:
-            queue.put(line.strip())
+            line = line.strip()
+            if line:
+                queue.put(line)
 
     for _ in range(min(max_threads, queue.qsize())):
         thread = threading.Thread(target=worker, args=(queue, output_dir))
@@ -227,13 +229,13 @@ def main() -> None:
     temp_files = sorted(os.listdir(output_dir))
     with open(output_file, 'w', encoding='utf-8') as outfile:
         for filename in temp_files:
-            with open(os.path.join(output_dir, filename), 'r', encoding='utf-8') as infile:
-                outfile.write(infile.read())
-                outfile.write('\n')
+            outfile.write(read_text_with_fallback(os.path.join(output_dir, filename)))
+            outfile.write('\n')
+
+    shutil.rmtree(output_dir, ignore_errors=True)
 
 if __name__ == "__main__":
     main()
-
 ```
 
 &emsp;&emsp;最后的文件夹情况如下图：

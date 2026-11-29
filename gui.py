@@ -1,19 +1,22 @@
 from dpi import DPI_SCALE
+from app_paths import APP_DIR
+import os
+os.chdir(str(APP_DIR))
 import tkinter as tk
 from tkinter import ttk
 import tkinter.scrolledtext as scrtext
 from tkinter import Listbox, messagebox, END, Scrollbar, PhotoImage
-import os, subprocess, threading, ipaddress, webbrowser
+import subprocess, threading, ipaddress, webbrowser
 import xml.etree.ElementTree as ET
-import csv, requests, pandas as pd, time
+import csv, requests, time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from queue import Queue
-import tempfile, re
+from queue import Queue, Empty
+import tempfile, re, shutil
 from datetime import datetime, timedelta
-import pytz
 
-from result_export import RESULT_DIR, export_ip_port_results
+from result_export import RESULT_DIR, export_ip_port_results, has_positive_speed
 from text_io import read_text_with_fallback
+from speedtest_process import run_cloudflarest, stop_all_speedtests
 
 def xml_2_csv(xml_file, csv_file):
     data = set()
@@ -64,28 +67,29 @@ def check_port(ip: str, port: int) -> str:
 
 
 def scan_ports(file_path: str) -> bool:
-    """从CSV文件中逐批读取IP和端口进行扫描，并将特定结果记录到文件中。"""
-    df = pd.read_csv(file_path, encoding="ISO-8859-1")
-    total_rows = len(df)
+    """Read CSV with the standard library and check each IP:port."""
+    with open(file_path, "r", encoding="gbk", newline="") as csv_file:
+        reader = csv.reader(csv_file)
+        next(reader, None)
+        rows = [(row[0], row[1]) for row in reader if len(row) >= 2]
+
+    total_rows = len(rows)
     if total_rows == 0:
         display2("05-可视化扫描结果.csv 中没有可检测的 IP 和端口。")
         return False
     progress_start = 20
     progress_end = 75
     with open("06-提取反代了CF的ip及端口.txt", "w") as file:
-        for start in range(0, len(df), 100):
+        for start in range(0, total_rows, 100):
             progress = progress_start + (progress_end - progress_start) * start / total_rows
             progress_var.set(progress)
             if stop_event.is_set():
                 display2("第 2 步查找 CloudFlare 反代IP 的过程被强制停止！")
                 display2(" ")
                 return False
-            batch = df[start:start + 100]
+            batch = rows[start:start + 100]
             with ThreadPoolExecutor() as executor:
-                futures = {
-                    executor.submit(check_port, row[0], row[1]): (row[0], row[1])
-                    for row in batch.itertuples(index=False)
-                }
+                futures = {executor.submit(check_port, row[0], row[1]): row for row in batch}
                 for future in as_completed(futures):
                     if stop_event.is_set():
                         display2("第 2 步查找 CloudFlare 反代IP 的过程被强制停止！")
@@ -106,8 +110,10 @@ def txt_2_csv(txt_file, csv_file):
     try:
         with open(txt_file, "r") as file:
             for line in file:
-                ip, port = line.strip().split(":")
-                data.add((ip, port))
+                line = line.strip()
+                if line:
+                    ip, port = line.split(":")
+                    data.add((ip, port))
 
         sorted_data = sorted(data, key=lambda x: (ipaddress.ip_address(x[0]), int(x[1])))
         with open(csv_file, mode="w", newline="", encoding="GBK") as file:
@@ -122,30 +128,21 @@ def txt_2_csv(txt_file, csv_file):
 
 
 def run_command(ip_port: str, output_file: str) -> None:
-    ip, port = ip_port.split(":")
-    command = f"CloudflareST.exe -ip {ip} -tp {port} -url {link_combobox.get()} -o  -tl 6000"
-    with open(output_file, "w") as file:
-        process = subprocess.Popen(command, shell=True, stdout=file, stderr=(subprocess.STDOUT), creationflags=(subprocess.CREATE_NO_WINDOW))
-        try:
-            process.wait(timeout=20)
-        except subprocess.TimeoutExpired:
-            pass
-
-        process.send_signal(subprocess.signal.CTRL_C_EVENT)
+    run_cloudflarest(ip_port, output_file, link_combobox.get())
 
 
 def worker(queue: Queue, output_dir: str) -> None:
-    while not queue.empty():
-        if stop_event.is_set():
-            while not queue.empty():
-                queue.get()
-                queue.task_done()
-
+    while True:
+        try:
+            ip_port = queue.get_nowait()
+        except Empty:
             return
-        ip_port = queue.get()
-        temp_file = os.path.join(output_dir, f'output_{ip_port.replace(":", "_")}.txt')
-        run_command(ip_port, temp_file)
-        queue.task_done()
+        try:
+            if not stop_event.is_set():
+                temp_file = os.path.join(output_dir, f'output_{ip_port.replace(":", "_")}.txt')
+                run_command(ip_port, temp_file)
+        finally:
+            queue.task_done()
 
 
 def run_speed_test(input_file, output_file, max_threads=50):
@@ -153,50 +150,63 @@ def run_speed_test(input_file, output_file, max_threads=50):
     threads = []
     seen_lines = set()
     output_dir = tempfile.mkdtemp()
-    display2(f"临时测速结果文件夹路径: {output_dir}")
-    display2(" ")
-    display2("每次并行测速50行【06-*.txt】最多20秒，可打开任务管理器查看本地网络的上下行数据情况~")
-    display2(" ")
-    with open(input_file, "r") as file:
-        for line in file:
-            stripped_line = line.strip()
-            if stripped_line not in seen_lines:
-                queue.put(stripped_line)
-                seen_lines.add(stripped_line)
+    try:
+        display2(f"临时测速结果文件夹路径: {output_dir}")
+        display2(" ")
+        display2("每次并行测速50行【06-*.txt】最多20秒，可打开任务管理器查看本地网络的上下行数据情况~")
+        display2(" ")
+        with open(input_file, "r") as file:
+            for line in file:
+                stripped_line = line.strip()
+                if stripped_line and stripped_line not in seen_lines:
+                    queue.put(stripped_line)
+                    seen_lines.add(stripped_line)
 
-    for _ in range(min(max_threads, queue.qsize())):
-        thread = threading.Thread(target=worker, args=(queue, output_dir))
-        thread.start()
-        threads.append(thread)
+        for _ in range(min(max_threads, queue.qsize())):
+            thread = threading.Thread(target=worker, args=(queue, output_dir))
+            thread.start()
+            threads.append(thread)
 
-    for thread in threads:
-        thread.join()
+        for thread in threads:
+            thread.join()
 
-    if stop_event.is_set():
+        if stop_event.is_set():
+            temp_files = sorted(os.listdir(output_dir))
+            with open(output_file, "w", encoding="utf-8") as outfile:
+                for filename in temp_files:
+                    outfile.write(read_text_with_fallback(os.path.join(output_dir, filename)))
+                    outfile.write("\n")
+
+            display2("第 4 步测速过程被强制停止，已返回最后一次测速及之前的结果文件，跳过后续测速！")
+            display2(" ")
+            execute_step_5()
+            return output_dir
         temp_files = sorted(os.listdir(output_dir))
         with open(output_file, "w", encoding="utf-8") as outfile:
             for filename in temp_files:
                 outfile.write(read_text_with_fallback(os.path.join(output_dir, filename)))
                 outfile.write("\n")
 
-        display2("第 4 步测速过程被强制停止，已返回最后一次测速及之前的结果文件，跳过后续测速！")
-        display2(" ")
-        execute_step_5()
+        display2(f"4、批量精准本地化测速完成，数据已成功写入 {output_file}")
         return output_dir
-    temp_files = sorted(os.listdir(output_dir))
-    with open(output_file, "w", encoding="utf-8") as outfile:
-        for filename in temp_files:
-            outfile.write(read_text_with_fallback(os.path.join(output_dir, filename)))
-            outfile.write("\n")
-
-    display2(f"4、批量精准本地化测速完成，数据已成功写入 {output_file}")
-    return output_dir
+    finally:
+        shutil.rmtree(output_dir, ignore_errors=True)
 
 
 def sort_key(item):
     """根据IP地址和端口号进行排序。"""
     ip, port = item[0], int(item[-1])
     return tuple((int(part) for part in ip.split("."))) + (port,)
+
+
+def current_result_filename():
+    custom_name = massnametext.get().strip()
+    if custom_name:
+        return custom_name
+    xml_file = selected_xml_file.get()
+    if xml_file and os.path.isfile(xml_file):
+        return os.path.splitext(os.path.basename(xml_file))[0]
+    return ""
 
 
 def filter(input_file, output_file):
@@ -213,7 +223,7 @@ def filter(input_file, output_file):
             continue
         ip = ip_match.group()
         values = line.split()
-        if values[-1].endswith("0.00"):
+        if not values or not has_positive_speed(values[-1]):
             continue
         port = None
         for j in range(i - 1, -1, -1):
@@ -232,7 +242,7 @@ def filter(input_file, output_file):
         writer.writerow(header)
         writer.writerows(data)
 
-    ip_port_output_path = export_ip_port_results(data, massnametext.get())
+    ip_port_output_path = export_ip_port_results(data, current_result_filename())
     display2(f"5、测速结果可视化提取完成，数据已成功写入 {output_file}")
     if ip_port_output_path is not None:
         display2(f"IP:端口结果已写入 {ip_port_output_path}")
@@ -335,10 +345,7 @@ def run_masscan_and_update_output(ranges_str, massp, massrt, ranges_str_):
             time_str = line.split(" at ")[1].split(" GMT")[0]
             date_format = "%Y-%m-%d %H:%M:%S"
             gmt_time = datetime.strptime(time_str, date_format)
-            gmt_zone = pytz.timezone("GMT")
-            gmt_time = gmt_zone.localize(gmt_time)
-            china_zone = pytz.timezone("Asia/Shanghai")
-            china_time = gmt_time.astimezone(china_zone)
+            china_time = gmt_time + timedelta(hours=8)
             display(line.replace(time_str, china_time.strftime(date_format)).replace("GMT", "CST"))
         else:
             display(line)
@@ -364,7 +371,12 @@ def Startmasscan():
     txt_output.focus_set()
     original_text = txt.get("0.0", tk.END)
     seen = set()
-    unique_lines = [line.strip() for line in original_text.splitlines() if line.strip() if line not in seen if not seen.add(line)]
+    unique_lines = []
+    for line in original_text.splitlines():
+        stripped = line.strip()
+        if stripped and stripped not in seen:
+            seen.add(stripped)
+            unique_lines.append(stripped)
     ranges_str = " ".join(unique_lines)
     ranges = [line for line in original_text.splitlines() if line.strip()]
     ranges_str0 = " ".join(ranges)
@@ -734,6 +746,8 @@ def on_treeview_select(event):
 
 def copy_to_clipboard():
     selected_items = treeview.selection()
+    if not selected_items:
+        return
     selected_item = selected_items[0]
     ip_address = treeview.item(selected_item, "values")[0]
     port = treeview.item(selected_item, "values")[6]
@@ -784,7 +798,6 @@ def treeview_sort_column(tv, col, reverse):
         sort_speed(tv, col, reverse)
     elif col == "端口号":
         sort_port(tv, col, reverse)
-    tv.heading(col, command=lambda: treeview_sort_column(tv, col, not reverse))
 
 
 def sort_data(event):
@@ -796,10 +809,10 @@ def sort_data(event):
 
     column_index = treeview.identify_column(event.x).lstrip("#")
     columns = {
-        "1": (1, "IP地址", True, "已按照 IP地址 由小到大排序。", "已按照 IP地址 由大到小排序。"),
-        "5": (5, "平均延迟(ms)", True, "已按照 平均延迟 由小到大排序。", "已按照 平均延迟 由大到小排序。"),
-        "6": (6, "下载速度(MB/s)", False, "已按照 下载速度 由大到小排序。", "已按照 下载速度 由小到大排序。"),
-        "7": (7, "端口号", True, "已按照 端口号 由小到大排序。", "已按照 端口号 由大到小排序。"),
+        "1": (1, "IP地址", False, "已按照 IP地址 由小到大排序。", "已按照 IP地址 由大到小排序。"),
+        "5": (5, "平均延迟(ms)", False, "已按照 平均延迟 由小到大排序。", "已按照 平均延迟 由大到小排序。"),
+        "6": (6, "下载速度(MB/s)", True, "已按照 下载速度 由大到小排序。", "已按照 下载速度 由小到大排序。"),
+        "7": (7, "端口号", False, "已按照 端口号 由小到大排序。", "已按照 端口号 由大到小排序。"),
     }
     if column_index not in columns:
         return
@@ -848,6 +861,11 @@ def on_closing():
         save_text_to_file("ip_ranges.txt", current_ips)
         current_ports = massporttext.get()
         save_text_to_file("port_ranges.txt", current_ports)
+        save_links()
+        stop_event.set()
+        if global_masscan_process is not None and global_masscan_process.poll() is None:
+            global_masscan_process.terminate()
+        stop_all_speedtests()
         root.destroy()
 
 
@@ -1011,7 +1029,7 @@ copyright_link.pack()
 copyright_link.bind("<Button-1>", lambda e: open_link())
 notebook.bind("<<NotebookTabChanged>>", on_tab_changed)
 root.resizable(False, False)
-root.protocol("WM_DELETE_WINDOW", lambda: [save_links(), on_closing()])
+root.protocol("WM_DELETE_WINDOW", on_closing)
 
 root.mainloop()
 # global sort_id ## Warning: Unused global
