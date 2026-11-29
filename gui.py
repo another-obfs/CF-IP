@@ -10,13 +10,12 @@ import subprocess, threading, ipaddress, webbrowser
 import xml.etree.ElementTree as ET
 import csv, requests, time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from queue import Queue, Empty
-import tempfile, re, shutil
+import re
 from datetime import datetime, timedelta
 
 from result_export import RESULT_DIR, export_ip_port_results, has_positive_speed
-from text_io import read_text_with_fallback
-from speedtest_process import run_cloudflarest, stop_all_speedtests
+from speedtest_process import stop_all_speedtests
+from grouped_speedtest import run_grouped_speedtest
 from ui_bridge import post_ui, poll_ui_queue
 from scan_validation import is_windows_admin, validate_port_ranges, validate_rate
 from result_export import normalize_result_filename
@@ -142,70 +141,15 @@ def txt_2_csv(txt_file, csv_file):
         return False
 
 
-def run_command(ip_port: str, output_file: str) -> None:
-    run_cloudflarest(ip_port, output_file, speedtest_url_for_run)
-
-
-def worker(queue: Queue, output_dir: str) -> None:
-    while True:
-        try:
-            ip_port = queue.get_nowait()
-        except Empty:
-            return
-        try:
-            if not stop_event.is_set():
-                temp_file = os.path.join(output_dir, f'output_{ip_port.replace(":", "_")}.txt')
-                run_command(ip_port, temp_file)
-        finally:
-            queue.task_done()
-
-
 def run_speed_test(input_file, output_file, max_threads=50):
-    queue = Queue()
-    threads = []
-    seen_lines = set()
-    output_dir = tempfile.mkdtemp()
-    try:
-        display2(f"临时测速结果文件夹路径: {output_dir}")
-        display2(" ")
-        display2("每次并行测速50行【06-*.txt】最多20秒，可打开任务管理器查看本地网络的上下行数据情况~")
-        display2(" ")
-        with open(input_file, "r") as file:
-            for line in file:
-                stripped_line = line.strip()
-                if stripped_line and stripped_line not in seen_lines:
-                    queue.put(stripped_line)
-                    seen_lines.add(stripped_line)
-
-        for _ in range(min(max_threads, queue.qsize())):
-            thread = threading.Thread(target=worker, args=(queue, output_dir))
-            thread.start()
-            threads.append(thread)
-
-        for thread in threads:
-            thread.join()
-
-        if stop_event.is_set():
-            temp_files = sorted(os.listdir(output_dir))
-            with open(output_file, "w", encoding="utf-8") as outfile:
-                for filename in temp_files:
-                    outfile.write(read_text_with_fallback(os.path.join(output_dir, filename)))
-                    outfile.write("\n")
-
-            display2("第 4 步测速过程被强制停止，已返回最后一次测速及之前的结果文件，跳过后续测速！")
-            display2(" ")
-            execute_step_5()
-            return output_dir
-        temp_files = sorted(os.listdir(output_dir))
-        with open(output_file, "w", encoding="utf-8") as outfile:
-            for filename in temp_files:
-                outfile.write(read_text_with_fallback(os.path.join(output_dir, filename)))
-                outfile.write("\n")
-
-        display2(f"4、批量精准本地化测速完成，数据已成功写入 {output_file}")
-        return output_dir
-    finally:
-        shutil.rmtree(output_dir, ignore_errors=True)
+    display2("按端口分组调用 CloudflareST，逐组测速并读取结构化 CSV。")
+    return run_grouped_speedtest(
+        input_file,
+        output_file,
+        speedtest_url_for_run,
+        progress=display2,
+        should_stop=stop_event.is_set,
+    )
 
 
 def sort_key(item):
@@ -245,14 +189,13 @@ def set_task_running(running):
     post_ui(_set_task_buttons, running)
 
 
-def filter(input_file, output_file):
-    header = ["IP地址", "已发送", "已接收", "丢包率", "平均延迟(ms)", "下载速度(MB/s)", "端口号"]
+def parse_legacy_speedtest_results(input_file):
+    """Read pre-grouping 08 text files when reusing an old result."""
     ip_regex = r"\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}"
     port_regex = r"端口：(\d+),"
     data = []
     with open(input_file, "r", encoding="utf-8") as file:
         lines = [line.strip() for line in file.readlines()]
-
     for i, line in enumerate(lines):
         ip_match = re.search(ip_regex, line)
         if not ip_match:
@@ -271,6 +214,16 @@ def filter(input_file, output_file):
             data.append([ip] + values[1:] + [port])
         else:
             display2(f"警告：未找到IP地址 {ip} 的端口号。")
+    return data
+
+
+def filter(input_file, output_file):
+    global structured_speedtest_results
+    header = ["IP地址", "已发送", "已接收", "丢包率", "平均延迟(ms)", "下载速度(MB/s)", "端口号"]
+    if structured_speedtest_results is not None:
+        data = [list(row) for row in structured_speedtest_results]
+    else:
+        data = parse_legacy_speedtest_results(input_file)
 
     data.sort(key=sort_key)
     with open(output_file, "w", encoding="GBK", newline="") as file:
@@ -725,7 +678,8 @@ def execute_step_3():
 
 def execute_step_4():
     try:
-        run_speed_test("06-提取反代了CF的ip及端口.txt", "08-针对性测速结果完整文件.txt")
+        global structured_speedtest_results
+        structured_speedtest_results = run_speed_test("06-提取反代了CF的ip及端口.txt", "08-针对性测速结果完整文件.txt")
         display2(" ")
         set_progress(99)
         time.sleep(1)
@@ -748,10 +702,12 @@ def execute_step_5():
 
 
 def start_execution():
+    global structured_speedtest_results
     if task_running:
         display2("已有任务正在运行，请勿重复启动。")
         return
     prepare_run_context()
+    structured_speedtest_results = None
     xml_file = xml_file_for_run
     if not xml_file or not os.path.isfile(xml_file):
         set_progress(0)
@@ -797,10 +753,12 @@ def stop_execution():
 
 
 def run_from_middle_execution():
+    global structured_speedtest_results
     if task_running:
         display2("已有任务正在运行，请勿重复启动。")
         return
     prepare_run_context()
+    structured_speedtest_results = None
     display2("恭喜你来尝试高级功能选项！~")
     display2(" ")
     for item in treeview.get_children():
@@ -978,6 +936,7 @@ def on_closing():
 
 global_masscan_process = None
 task_running = False
+structured_speedtest_results = None
 stop_event = threading.Event()
 sort_id = 0
 result_table_resize_passes = 0
