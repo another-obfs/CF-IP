@@ -9,7 +9,10 @@ def sort_and_save_to_csv(txt_file, csv_file):
         # 读取并解析 txt 文件
         with open(txt_file, 'r') as file:
             for line in file:
-                ip, port = line.strip().split(':')
+                line = line.strip()
+                if not line:
+                    continue
+                ip, port = line.split(':')
                 data.add((ip, port))
 
         # 根据IP地址和端口号进行排序

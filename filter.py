@@ -1,8 +1,12 @@
 import re
 import csv
 import sys
+import os
 
-from result_export import export_ip_port_results
+from app_paths import APP_DIR
+os.chdir(str(APP_DIR))
+
+from result_export import export_ip_port_results, has_positive_speed
 
 # 定义输入和输出文件名
 input_file = "08-针对性测速结果完整文件.txt"
@@ -31,7 +35,7 @@ for i, line in enumerate(lines):
     if ip_match:
         ip = ip_match.group()
         values = line.split()
-        if not values[-1].endswith("0.00"):
+        if has_positive_speed(values[-1]):
             # 向上查找端口号
             port = None
             for j in range(i - 1, -1, -1):  # 从当前行向上搜索

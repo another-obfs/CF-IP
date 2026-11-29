@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from result_export import DEFAULT_RESULT_NAME, export_ip_port_results, normalize_result_filename
+from result_export import DEFAULT_RESULT_NAME, export_ip_port_results, has_positive_speed, normalize_result_filename
 
 
 class ResultExportTests(unittest.TestCase):
@@ -37,6 +37,13 @@ class ResultExportTests(unittest.TestCase):
             output = export_ip_port_results([], "空结果", output_dir)
             self.assertIsNone(output)
             self.assertFalse(output_dir.exists())
+
+
+    def test_speed_filter_accepts_positive_whole_tens(self):
+        self.assertFalse(has_positive_speed("0.00"))
+        self.assertFalse(has_positive_speed("invalid"))
+        self.assertTrue(has_positive_speed("10.00"))
+        self.assertTrue(has_positive_speed("20.00"))
 
 
 if __name__ == "__main__":

@@ -27,3 +27,11 @@ def export_ip_port_results(data, filename, directory=RESULT_DIR):
         for row in data:
             file.write(f"{row[0]}:{row[-1]}\n")
     return output_path
+
+
+def has_positive_speed(value):
+    """Accept positive speeds, including 10.00/20.00, and reject invalid values."""
+    try:
+        return float(value) > 0
+    except (TypeError, ValueError):
+        return False
