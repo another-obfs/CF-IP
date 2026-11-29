@@ -25,10 +25,10 @@ apt install masscan
 
 ```bash
 # 快速寻找反代了 CF 的 IP 及端口，并保存成 .xml 文件
-masscan 149.62.46.0/24 149.62.47.0/24 157.119.100.0/24 157.119.101.0/24 -p0-65535 -oX scan_HK85_2023-12-16.xml --rate 1000000
+masscan 149.62.46.0/24 149.62.47.0/24 157.119.100.0/24 157.119.101.0/24 -p0-65535 -oX scan_HK85_2023-12-16.xml --rate 10000
 ```
 
-&emsp;&emsp;稍等几分钟就找完并保存到当前路径下了，可以看到，masscan 支持多个 CIDR 形式的 IP 段扫描，上面的命令扫描的是 4 个 24 位网络前缀的 IP 全段，如果不知道 CIDR 的表示方法，请查看[这里的 CIDR 网络地址计算器](https://www.sioe.cn/xinqing/CIDR.php)。命令中 **-p** 紧跟着的是要扫描的端口范围，可以是这样的大范围，也可以是 **-p80,443,2052** 这样的小范围。 **-oX** 代表输出的是一个xml文件，方便折叠等在浏览器查看。 **--rate** 表示的是扫描速率，填了这个 **100万** 比不填快很多，但也没有给机器造成多大的负载。
+&emsp;&emsp;稍等几分钟就找完并保存到当前路径下了，可以看到，masscan 支持多个 CIDR 形式的 IP 段扫描，上面的命令扫描的是 4 个 24 位网络前缀的 IP 全段，如果不知道 CIDR 的表示方法，请查看[这里的 CIDR 网络地址计算器](https://www.sioe.cn/xinqing/CIDR.php)。命令中 **-p** 紧跟着的是要扫描的端口范围，可以是这样的大范围，也可以是 **-p80,443,2052** 这样的小范围。 **-oX** 代表输出的是一个xml文件。 **--rate** 表示每秒扫描包数，GUI 默认使用较稳妥的 **10000 pps**，高性能网络可再自行调高，避免家用路由器丢包或过载。
 
 ---
 
@@ -61,7 +61,7 @@ pip install -r requirements.txt
 # 将第一步提取的，放到当前路径下的任意名字的.xml 文件转化为 05-可视化扫描结果.csv 文件
 python xml_to_csv_parser_updated_no_duplicates.py ./ ./05-可视化扫描结果.csv
 
-# 测试扫描到的端口是否为反代了 CloudFlare 的 CDN 时，可以开全局代理测试，这一步时间比较久，会输出 06-提取反代了CF的ip及端口.txt 这么一个每行都是 IP:port 的反代了 CF 的 IP 的形式
+# 测试扫描到的端口是否为反代了 CloudFlare 的 CDN 时，GUI 会忽略系统代理并直接连接，这一步时间比较久，会输出 06-提取反代了CF的ip及端口.txt 这么一个每行都是 IP:port 的反代了 CF 的 IP 的形式
 python request.py
 
 # 将 txt 转化为 csv
@@ -147,7 +147,7 @@ scan_ports(file_path)
 
 &emsp;&emsp;Windows 高 DPI 下使用原生 Per-Monitor V2 渲染，窗口、字体和表格列宽会同步缩放；2-5 表格自动利用剩余空间，exe 内嵌原程序 Logo。
 
-&emsp;&emsp;GUI 源码保存在 `gui.py`，结果目录及文件名处理逻辑位于 `result_export.py`。Windows 下可运行 `build_gui.bat` 重新构建 GUI。
+&emsp;&emsp;GUI 源码保存在 `gui.py`。后台任务通过 `ui_bridge.py` 将界面更新送回主线程，运行期间会禁用开始按钮以防重复启动。Windows 下可运行 `build_gui.bat` 重新构建 GUI。
 
 &emsp;&emsp;如果是 Linux 用户，请打开 **000-执行顺序，Windows系统直接按顺序双击bat文件即可.txt** 这个文件一步一步执行即可。此处只需要执行：
 
