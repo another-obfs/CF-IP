@@ -2,13 +2,15 @@ import subprocess
 import threading
 import time
 
+from app_paths import resource_path
+
 _ACTIVE_PROCESSES = set()
 _PROCESS_LOCK = threading.Lock()
 
 
 def build_cloudflarest_command(ip, port, url, latency_limit=6000, extra_args=()):
     command = [
-        "CloudflareST.exe", "-ip", str(ip), "-tp", str(port),
+        str(resource_path("CloudflareST.exe")), "-ip", str(ip), "-tp", str(port),
         "-url", url, "-o", "", "-tl", str(latency_limit),
     ]
     command.extend(extra_args)
@@ -17,7 +19,7 @@ def build_cloudflarest_command(ip, port, url, latency_limit=6000, extra_args=())
 
 def build_cloudflarest_group_command(ip_file, port, url, output_csv, latency_limit=6000, extra_args=()):
     command = [
-        "CloudflareST.exe", "-f", str(ip_file), "-tp", str(port),
+        str(resource_path("CloudflareST.exe")), "-f", str(ip_file), "-tp", str(port),
         "-url", url, "-o", str(output_csv), "-tl", str(latency_limit),
     ]
     command.extend(extra_args)

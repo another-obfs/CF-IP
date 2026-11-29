@@ -1,5 +1,5 @@
 from dpi import DPI_SCALE
-from app_paths import APP_DIR
+from app_paths import APP_DIR, resource_path
 import os
 os.chdir(str(APP_DIR))
 import tkinter as tk
@@ -322,7 +322,7 @@ def run_masscan_and_update_output(ranges_str, massp, massrt, ranges_str_, custom
     startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     startupinfo.wShowWindow = subprocess.SW_HIDE
     p1 = subprocess.Popen(
-        ["masscan.exe", ranges_str, "-p", massp, "--rate", massrt, "-oX", output_name + ".xml"],
+        [str(resource_path("masscan.exe")), ranges_str, "-p", massp, "--rate", massrt, "-oX", output_name + ".xml"],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -371,7 +371,7 @@ def run_masscan_and_update_output(ranges_str, massp, massrt, ranges_str_, custom
 
 
 def preflight_masscan():
-    if not os.path.isfile("masscan.exe"):
+    if not os.path.isfile(resource_path("masscan.exe")):
         display("未找到 masscan.exe，请将其放在程序目录中。")
         return False
     if not is_windows_admin():
@@ -379,7 +379,7 @@ def preflight_masscan():
         return False
     try:
         result = subprocess.run(
-            ["masscan.exe", "--iflist"],
+            [str(resource_path("masscan.exe")), "--iflist"],
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             encoding="gbk",
@@ -943,11 +943,11 @@ result_table_resize_passes = 0
 root = tk.Tk()
 if DPI_SCALE != 1.0:
     root.tk.call("tk", "scaling", DPI_SCALE * 96.0 / 72.0)
-icon = PhotoImage(file="./logo.png")
+icon = PhotoImage(file=str(resource_path("logo.png")))
 root.iconphoto(True, icon)
 ww = root.winfo_screenwidth()
 wh = root.winfo_screenheight()
-root.title("Masscan + Python 寻找你喜欢的 CloudFlare 反代IP_v3.7.1")
+root.title("Masscan + Python 寻找你喜欢的 CloudFlare 反代IP_v3.8.0")
 window_width = int(544 * DPI_SCALE)
 window_height = int(770 * DPI_SCALE)
 root.geometry("%dx%d+%d+%d" % (window_width, window_height, int((ww - window_width) / 2), int((wh - window_height) / 2) - 35))

@@ -24,8 +24,8 @@ Masscan 1.3.2 的 `stack_arp_resolve()` 只有在显式传入 `--vlan` 时才按
 
 - 基础版本：Masscan 1.3.2（`06902c40d1494881c17b7968ef530e1d6bbd320c`）
 - 构建标识：`1.3.2-vlan-arp`
-- 架构：Windows x86 32 位，与 CF-IP v3.5 原文件一致
-- SHA-256：`5519E15176285E648EF54182EEF5605D83C241A4C1CA621832B0E4131D146BF1`
+- 架构：Windows x86-64（当前发布链为 x64）
+- SHA-256：`C5A2785FBDE5AEC654BB91670473C2E1B596840338B70371257F051729758DBC`
 
 ## 验证
 
@@ -48,9 +48,9 @@ ln -sf /usr/share/mingw-w64/include/winsock2.h vs10/include/WinSock2.h
 ln -sf /usr/share/mingw-w64/include/ws2tcpip.h vs10/include/WS2tcpip.h
 ln -sf /usr/share/mingw-w64/include/windows.h vs10/include/Windows.h
 make clean
-make -j4 CC=i686-w64-mingw32-gcc GITVER=1.3.2-vlan-arp \
+make -j4 CC=x86_64-w64-mingw32-gcc GITVER=1.3.2-vlan-arp FLAGS2= \
   LIBS="-liphlpapi -lws2_32" LDFLAGS="-static"
-i686-w64-mingw32-strip bin/masscan.exe
+x86_64-w64-mingw32-strip bin/masscan.exe
 ```
 
 Masscan 的许可证仍适用；本补丁不包含任何第三方闭源代码。
